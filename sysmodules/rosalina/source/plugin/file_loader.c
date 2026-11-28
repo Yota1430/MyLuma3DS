@@ -6,6 +6,8 @@
 #include "ifile.h"
 #include "ifile.h"
 #include "utils.h"
+#include "menu.h"
+#include "draw.h"
 
 // Use a global to avoid stack overflow, those structs are quite heavy
 static FS_DirectoryEntry   g_entries[10];
@@ -28,16 +30,147 @@ static u32     strlen16(const u16 *str)
     return strEnd - str;
 }
 
+#define MAX_PLUGIN_FILES        32
+#define PLUGIN_NAME_SIZE        104
+#define PLUGIN_MENU_VISIBLE     13
+#define PLUGIN_MENU_NAME_CHARS  45
+
+#define RES_PLUGIN_NOT_FOUND        MAKERESULT(28, 4, 0, 1018)
+#define RES_PLUGIN_SELECT_CANCELLED MAKERESULT(RL_PERMANENT, RS_CANCELED, RM_LDR, RD_CANCEL_REQUESTED)
+
+// Names of the .3gx files found in the title's plugin folder (UTF-8)
+static char g_pluginNames[MAX_PLUGIN_FILES][PLUGIN_NAME_SIZE];
+
+static int  CompareNoCase(const char *a, const char *b)
+{
+    while (*a && *b)
+    {
+        char ca = *a, cb = *b;
+
+        if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
+        if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
+        if (ca != cb)
+            return (int)(u8)ca - (int)(u8)cb;
+        ++a;
+        ++b;
+    }
+
+    return (int)(u8)*a - (int)(u8)*b;
+}
+
+// Shows a list of the plugins and lets the user pick one.
+// Returns the index in g_pluginNames of the chosen plugin, or -1 if cancelled.
+static s32  SelectPluginFile(u64 tid, const u8 *order, u32 count)
+{
+    char    buffer[64];
+    u32     cursor = 0;
+    u32     held = 0;
+    s32     selected = -1;
+    bool    redraw = true;
+
+    menuEnter();
+    Draw_Lock();
+
+    // Don't take the A press used to launch the game as a selection
+    do
+    {
+        waitInputWithTimeoutEx(&held, 1);
+    } while ((held & KEY_A) && !preTerminationRequested && !menuShouldExit);
+
+    while (!preTerminationRequested && !menuShouldExit)
+    {
+        if (redraw)
+        {
+            Draw_ClearFramebuffer();
+            Draw_FlushFramebuffer();
+
+            Draw_DrawString(10, 10, COLOR_TITLE, "Plugin loader");
+            sprintf(buffer, "%lu/%lu", cursor + 1, count);
+            Draw_DrawString(SCREEN_BOT_WIDTH - 10 - SPACING_X * strlen(buffer), 10, COLOR_TITLE, buffer);
+
+            sprintf(buffer, "Several plugins found for %016llX.", tid);
+            Draw_DrawString(10, 30, COLOR_WHITE, buffer);
+
+            u32 first = cursor < PLUGIN_MENU_VISIBLE ? 0 : cursor - PLUGIN_MENU_VISIBLE + 1;
+            u32 last = first + PLUGIN_MENU_VISIBLE;
+            u32 posY = 50;
+
+            if (last > count)
+                last = count;
+
+            for (u32 i = first; i < last; ++i, posY += SPACING_Y)
+            {
+                const char *name = g_pluginNames[order[i]];
+                u32 len = strlen(name);
+
+                if (len > PLUGIN_MENU_NAME_CHARS)
+                {
+                    memcpy(buffer, name, PLUGIN_MENU_NAME_CHARS - 3);
+                    strcpy(buffer + PLUGIN_MENU_NAME_CHARS - 3, "...");
+                    name = buffer;
+                }
+
+                if (i == cursor)
+                    Draw_DrawCharacter(10, posY, COLOR_TITLE, '>');
+                Draw_DrawString(30, posY, i == cursor ? COLOR_GREEN : COLOR_WHITE, name);
+            }
+
+            Draw_DrawString(10, 220, COLOR_TITLE, "[A] Load   [B] Start without plugin");
+            redraw = false;
+        }
+
+        u32 pressed = waitInputWithTimeout(1000);
+
+        if (pressed & KEY_A)
+        {
+            selected = order[cursor];
+            break;
+        }
+
+        if (pressed & KEY_B)
+            break;
+
+        if (pressed & KEY_DOWN)
+        {
+            cursor = cursor + 1 >= count ? 0 : cursor + 1;
+            redraw = true;
+        }
+        else if (pressed & KEY_UP)
+        {
+            cursor = cursor == 0 ? count - 1 : cursor - 1;
+            redraw = true;
+        }
+        else if (pressed & KEY_RIGHT)
+        {
+            cursor = cursor + PLUGIN_MENU_VISIBLE >= count ? count - 1 : cursor + PLUGIN_MENU_VISIBLE;
+            redraw = true;
+        }
+        else if (pressed & KEY_LEFT)
+        {
+            cursor = cursor < PLUGIN_MENU_VISIBLE ? 0 : cursor - PLUGIN_MENU_VISIBLE;
+            redraw = true;
+        }
+    }
+
+    Draw_ClearFramebuffer();
+    Draw_FlushFramebuffer();
+    Draw_Unlock();
+    menuLeave();
+
+    return selected;
+}
+
 static Result   FindPluginFile(u64 tid)
 {
-    char                filename[256];
     u32                 entriesNb = 0;
-    bool                found = false;
+    u32                 count = 0;
+    u8                  order[MAX_PLUGIN_FILES];
+    s32                 selected = -1;
     Handle              dir = 0;
     Result              res;
     FS_Archive          sdmcArchive = 0;
     FS_DirectoryEntry * entries = g_entries;
-    
+
     memset(entries, 0, sizeof(g_entries));
     sprintf(g_path, g_dirPath, tid);
 
@@ -48,14 +181,16 @@ static Result   FindPluginFile(u64 tid)
         goto exit;
 
     strcat(g_path, "/");
-    while (!found && R_SUCCEEDED(FSDIR_Read(dir, &entriesNb, 10, entries)))
+
+    // Collect every .3gx file of the folder
+    while (count < MAX_PLUGIN_FILES && R_SUCCEEDED(FSDIR_Read(dir, &entriesNb, 10, entries)))
     {
         if (entriesNb == 0)
             break;
 
         static const u16 *   validExtension = u"3gx";
 
-        for (u32 i = 0; i < entriesNb; ++i)
+        for (u32 i = 0; i < entriesNb && count < MAX_PLUGIN_FILES; ++i)
         {
             FS_DirectoryEntry *entry = &entries[i];
 
@@ -74,30 +209,48 @@ static Result   FindPluginFile(u64 tid)
                 continue;
 
             // Convert name from utf16 to utf8
-            int units = utf16_to_utf8((u8 *)filename, entry->name, 100);
+            char *filename = g_pluginNames[count];
+            int units = utf16_to_utf8((u8 *)filename, entry->name, PLUGIN_NAME_SIZE - 1);
             if (units == -1)
                 continue;
             filename[units] = 0;
-            found = true;
-            break;
-        }
-    }
 
-    if (!found)
-        res = MAKERESULT(28, 4, 0, 1018);
-    else
-    {
-        u32 len = strlen(g_path);
-        filename[256 - len] = 0;
-        strcat(g_path, filename);
-        PluginLoaderCtx.pluginPath = g_path;
+            // Keep the list sorted by name (insertion sort)
+            u32 pos = count;
+            while (pos > 0 && CompareNoCase(g_pluginNames[order[pos - 1]], filename) > 0)
+            {
+                order[pos] = order[pos - 1];
+                --pos;
+            }
+            order[pos] = count++;
+        }
     }
 
 exit:
     FSDIR_Close(dir);
     FSUSER_CloseArchive(sdmcArchive);
 
-    return res;
+    if (R_FAILED(res))
+        return res;
+
+    if (count == 0)
+        return RES_PLUGIN_NOT_FOUND;
+
+    if (count == 1)
+        selected = order[0];
+    else if ((selected = SelectPluginFile(tid, order, count)) < 0)
+        return RES_PLUGIN_SELECT_CANCELLED;
+
+    const char *filename = g_pluginNames[selected];
+    u32 len = strlen(g_path);
+
+    if (len + strlen(filename) >= sizeof(g_path))
+        return RES_PLUGIN_NOT_FOUND;
+
+    strcat(g_path, filename);
+    PluginLoaderCtx.pluginPath = g_path;
+
+    return 0;
 }
 
 static Result   OpenFile(IFile *file, const char *path)
@@ -107,7 +260,13 @@ static Result   OpenFile(IFile *file, const char *path)
 
 static Result   OpenPluginFile(u64 tid, IFile *plugin)
 {
-    if (R_FAILED(FindPluginFile(tid)) || OpenFile(plugin, g_path))
+    Result res = FindPluginFile(tid);
+
+    // The user chose to start the game without a plugin
+    if (res == RES_PLUGIN_SELECT_CANCELLED)
+        return -1;
+
+    if (R_FAILED(res) || OpenFile(plugin, g_path))
     {
         // Try to open default plugin
         if (OpenFile(plugin, g_defaultPath))
