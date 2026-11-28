@@ -43,10 +43,18 @@ bool     TryToLoadPlugin(Handle process, bool isHomebrew);
 #define PLGLDR_EXT_VERSION          (1)
 #define PLGLDR_EXT_FEAT_PENDING_UPD (1u << 0)   ///< 0x801: swap the plugin file on next load
 #define PLGLDR_EXT_FEAT_LAST_SELECT (1u << 1)   ///< 3gx selection menu remembers the last pick
-#define PLGLDR_EXT_FEATURES         (PLGLDR_EXT_FEAT_PENDING_UPD | PLGLDR_EXT_FEAT_LAST_SELECT)
+#define PLGLDR_EXT_FEAT_WATCHDOG    (1u << 2)   ///< 0x802: freeze watchdog (heartbeats)
+#define PLGLDR_EXT_FEAT_WD_NOTE     (1u << 3)   ///< 0x803: text saved with the freeze report
+#define PLGLDR_EXT_FEATURES         (PLGLDR_EXT_FEAT_PENDING_UPD | PLGLDR_EXT_FEAT_LAST_SELECT | PLGLDR_EXT_FEAT_WATCHDOG | PLGLDR_EXT_FEAT_WD_NOTE)
 
 // Register "replace dst with src the next time a plugin is loaded" (saved on the SD card)
 Result   PluginLoader__SetPendingUpdate(const char *src, const char *dst);
+
+// Freeze watchdog (watchdog.c)
+Result   PluginWatchdog__Heartbeat(u32 timeoutSec); ///< 0 disables it
+Result   PluginWatchdog__SetNote(const char *text, u32 size); ///< Saved as is in the report (e.g. enabled codes)
+void     PluginWatchdog__Reset(void);               ///< A new plugin is loaded / the game exited
+void     PluginWatchdog__Tick(void);                ///< Called by the menu thread
 void    PLG__NotifyEvent(PLG_Event event, bool signal);
 void     PLG__SetConfigMemoryStatus(u32 status);
 u32      PLG__GetConfigMemoryStatus(void);
