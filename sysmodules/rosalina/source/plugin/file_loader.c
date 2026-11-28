@@ -58,13 +58,213 @@ static int  CompareNoCase(const char *a, const char *b)
     return (int)(u8)*a - (int)(u8)*b;
 }
 
+// ---------------------------------------------------------------------------
+//  Last selected plugin (per title): /luma/plugins/<tid>/last_selected.txt
+// ---------------------------------------------------------------------------
+static const char *g_lastSelectedName = "last_selected.txt";
+
+// dirPath: "/luma/plugins/<tid>/" (with the trailing slash)
+static void     ReadLastSelected(const char *dirPath, char *out, u32 outSize)
+{
+    char    path[256];
+    IFile   file;
+    u64     total = 0;
+
+    out[0] = 0;
+    if (strlen(dirPath) + strlen(g_lastSelectedName) >= sizeof(path))
+        return;
+
+    strcpy(path, dirPath);
+    strcat(path, g_lastSelectedName);
+
+    if (R_FAILED(IFile_Open(&file, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, path), FS_OPEN_READ)))
+        return;
+
+    if (R_SUCCEEDED(IFile_Read(&file, &total, out, outSize - 1)))
+        out[total] = 0;
+    else
+        out[0] = 0;
+    IFile_Close(&file);
+
+    // Stop at the first line break (the file may have been edited by hand)
+    for (char *c = out; *c; ++c)
+    {
+        if (*c == '\r' || *c == '\n')
+        {
+            *c = 0;
+            break;
+        }
+    }
+}
+
+static void     WriteLastSelected(const char *dirPath, const char *name)
+{
+    char    path[256];
+    IFile   file;
+    u64     total = 0;
+    u32     len = strlen(name);
+
+    if (strlen(dirPath) + strlen(g_lastSelectedName) >= sizeof(path))
+        return;
+
+    strcpy(path, dirPath);
+    strcat(path, g_lastSelectedName);
+
+    if (R_FAILED(IFile_Open(&file, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, path),
+                            FS_OPEN_CREATE | FS_OPEN_WRITE)))
+        return;
+
+    IFile_SetSize(&file, len);
+    IFile_Write(&file, &total, name, len, FS_WRITE_FLUSH);
+    IFile_Close(&file);
+}
+
+// ---------------------------------------------------------------------------
+//  Pending plugin update: /luma/plugins/pending_update.bin
+//  A plugin (e.g. its updater) downloads the new version next to itself
+//  (with an extension that isn't .3gx) and asks us to swap it in the next time
+//  a plugin is loaded, when nobody has the old file open anymore.
+// ---------------------------------------------------------------------------
+#define PENDING_UPDATE_MAGIC    (0x44505550) /* "PUPD" */
+
+typedef struct
+{
+    u32     magic;
+    char    src[256];
+    char    dst[256];
+}   PendingUpdate;
+
+static const char  *g_pendingUpdatePath = "/luma/plugins/pending_update.bin";
+static PendingUpdate g_pendingUpdate;
+static char         g_pendingBakPath[256 + 4];
+
+static bool     EndsWithNoCase(const char *str, const char *suffix)
+{
+    u32 len = strlen(str), slen = strlen(suffix);
+
+    return len >= slen && CompareNoCase(str + len - slen, suffix) == 0;
+}
+
+// Only allow files of the plugins folder, so a plugin can't use this to move system files around
+static bool     IsValidPluginFilePath(const char *path)
+{
+    static const char *root = "/luma/plugins/";
+    u32 len = strnlen(path, 256);
+
+    if (len == 0 || len >= 256 - 4) // keep room for ".bak"
+        return false;
+    if (strncmp(path, root, strlen(root)) != 0)
+        return false;
+    if (strstr(path, "..") != NULL || strchr(path, '\\') != NULL)
+        return false;
+    return true;
+}
+
+Result  PluginLoader__SetPendingUpdate(const char *src, const char *dst)
+{
+    PendingUpdate   *pending = &g_pendingUpdate;
+    IFile           file;
+    u64             total = 0;
+    Result          res;
+
+    if (src == NULL || dst == NULL || strnlen(src, 256) >= 256 || strnlen(dst, 256) >= 256)
+        return MAKERESULT(RL_PERMANENT, RS_INVALIDARG, RM_LDR, RD_INVALID_COMBINATION);
+
+    // dst must be a plugin, src must not look like one (or the selection menu would list it)
+    if (!IsValidPluginFilePath(src) || !IsValidPluginFilePath(dst)
+        || !EndsWithNoCase(dst, ".3gx") || EndsWithNoCase(src, ".3gx") || strcmp(src, dst) == 0)
+        return MAKERESULT(RL_PERMANENT, RS_INVALIDARG, RM_LDR, RD_INVALID_COMBINATION);
+
+    memset(pending, 0, sizeof(PendingUpdate));
+    pending->magic = PENDING_UPDATE_MAGIC;
+    strcpy(pending->src, src);
+    strcpy(pending->dst, dst);
+
+    res = IFile_Open(&file, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, g_pendingUpdatePath),
+                     FS_OPEN_CREATE | FS_OPEN_WRITE);
+    if (R_FAILED(res))
+        return res;
+
+    IFile_SetSize(&file, sizeof(PendingUpdate));
+    res = IFile_Write(&file, &total, pending, sizeof(PendingUpdate), FS_WRITE_FLUSH);
+    IFile_Close(&file);
+
+    if (R_SUCCEEDED(res) && total != sizeof(PendingUpdate))
+        res = MAKERESULT(RL_PERMANENT, RS_INVALIDSTATE, RM_LDR, RD_NO_DATA);
+    return res;
+}
+
+static void     ApplyPendingUpdate(void)
+{
+    PendingUpdate   *pending = &g_pendingUpdate;
+    FS_Archive      sdmc = 0;
+    Handle          handle = 0;
+    IFile           file;
+    u64             total = 0;
+    bool            valid;
+
+    if (R_FAILED(IFile_Open(&file, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, g_pendingUpdatePath), FS_OPEN_READ)))
+        return; // Nothing pending (the usual case)
+
+    memset(pending, 0, sizeof(PendingUpdate));
+    valid = R_SUCCEEDED(IFile_Read(&file, &total, pending, sizeof(PendingUpdate))) && total == sizeof(PendingUpdate);
+    IFile_Close(&file);
+
+    pending->src[255] = pending->dst[255] = 0;
+    valid = valid && pending->magic == PENDING_UPDATE_MAGIC
+            && IsValidPluginFilePath(pending->src) && IsValidPluginFilePath(pending->dst)
+            && EndsWithNoCase(pending->dst, ".3gx") && !EndsWithNoCase(pending->src, ".3gx");
+
+    if (R_FAILED(FSUSER_OpenArchive(&sdmc, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""))))
+        return;
+
+    // Remove the request first: if anything goes wrong we must not retry on every boot
+    FSUSER_DeleteFile(sdmc, fsMakePath(PATH_ASCII, g_pendingUpdatePath));
+
+    // The new file must exist
+    if (valid && R_FAILED(FSUSER_OpenFile(&handle, sdmc, fsMakePath(PATH_ASCII, pending->src), FS_OPEN_READ, 0)))
+        valid = false;
+    if (handle)
+        FSFILE_Close(handle);
+
+    if (valid)
+    {
+        FS_Path srcPath = fsMakePath(PATH_ASCII, pending->src);
+        FS_Path dstPath = fsMakePath(PATH_ASCII, pending->dst);
+        FS_Path bakPath;
+        bool    hadOld;
+
+        strcpy(g_pendingBakPath, pending->dst);
+        strcat(g_pendingBakPath, ".bak");
+        bakPath = fsMakePath(PATH_ASCII, g_pendingBakPath);
+
+        // dst -> dst.bak, src -> dst, then remove dst.bak (roll back on failure)
+        FSUSER_DeleteFile(sdmc, bakPath);
+        hadOld = R_SUCCEEDED(FSUSER_RenameFile(sdmc, dstPath, sdmc, bakPath));
+
+        if (R_SUCCEEDED(FSUSER_RenameFile(sdmc, srcPath, sdmc, dstPath)))
+            FSUSER_DeleteFile(sdmc, bakPath);
+        else if (hadOld)
+            FSUSER_RenameFile(sdmc, bakPath, sdmc, dstPath);
+    }
+
+    FSUSER_CloseArchive(sdmc);
+}
+
+// True only on the frame the key goes from released to pressed (no auto-repeat)
+static inline bool isPressed(u32 held, u32 prevHeld, u32 key)
+{
+    return (held & key) && !(prevHeld & key);
+}
+
 // Shows a list of the plugins and lets the user pick one.
 // Returns the index in g_pluginNames of the chosen plugin, or -1 if cancelled.
-static s32  SelectPluginFile(u64 tid, const u8 *order, u32 count)
+static s32  SelectPluginFile(u64 tid, const u8 *order, u32 count, u32 initialCursor)
 {
     char    buffer[64];
-    u32     cursor = 0;
+    u32     cursor = initialCursor < count ? initialCursor : 0;
     u32     held = 0;
+    u32     prevHeld = 0;
     s32     selected = -1;
     bool    redraw = true;
 
@@ -76,6 +276,8 @@ static s32  SelectPluginFile(u64 tid, const u8 *order, u32 count)
     {
         waitInputWithTimeoutEx(&held, 1);
     } while ((held & KEY_A) && !preTerminationRequested && !menuShouldExit);
+
+    prevHeld = held;
 
     while (!preTerminationRequested && !menuShouldExit)
     {
@@ -119,33 +321,38 @@ static s32  SelectPluginFile(u64 tid, const u8 *order, u32 count)
             redraw = false;
         }
 
-        u32 pressed = waitInputWithTimeout(1000);
+        // Poll the held keys and only react on the press edge (isPressed),
+        // so holding the D-Pad doesn't scroll past the wanted plugin
+        waitInputWithTimeoutEx(&held, 1);
+        u32 now = held;
+        u32 before = prevHeld;
+        prevHeld = now;
 
-        if (pressed & KEY_A)
+        if (isPressed(now, before, KEY_A))
         {
             selected = order[cursor];
             break;
         }
 
-        if (pressed & KEY_B)
+        if (isPressed(now, before, KEY_B))
             break;
 
-        if (pressed & KEY_DOWN)
+        if (isPressed(now, before, KEY_DOWN))
         {
             cursor = cursor + 1 >= count ? 0 : cursor + 1;
             redraw = true;
         }
-        else if (pressed & KEY_UP)
+        else if (isPressed(now, before, KEY_UP))
         {
             cursor = cursor == 0 ? count - 1 : cursor - 1;
             redraw = true;
         }
-        else if (pressed & KEY_RIGHT)
+        else if (isPressed(now, before, KEY_RIGHT))
         {
             cursor = cursor + PLUGIN_MENU_VISIBLE >= count ? count - 1 : cursor + PLUGIN_MENU_VISIBLE;
             redraw = true;
         }
-        else if (pressed & KEY_LEFT)
+        else if (isPressed(now, before, KEY_LEFT))
         {
             cursor = cursor < PLUGIN_MENU_VISIBLE ? 0 : cursor - PLUGIN_MENU_VISIBLE;
             redraw = true;
@@ -238,8 +445,28 @@ exit:
 
     if (count == 1)
         selected = order[0];
-    else if ((selected = SelectPluginFile(tid, order, count)) < 0)
-        return RES_PLUGIN_SELECT_CANCELLED;
+    else
+    {
+        // Put the cursor on the plugin chosen last time for this title
+        static char lastName[PLUGIN_NAME_SIZE];
+        u32         initialCursor = 0;
+
+        ReadLastSelected(g_path, lastName, sizeof(lastName));
+        for (u32 i = 0; lastName[0] && i < count; ++i)
+        {
+            if (strcmp(g_pluginNames[order[i]], lastName) == 0)
+            {
+                initialCursor = i;
+                break;
+            }
+        }
+
+        if ((selected = SelectPluginFile(tid, order, count, initialCursor)) < 0)
+            return RES_PLUGIN_SELECT_CANCELLED;
+
+        if (strcmp(g_pluginNames[selected], lastName) != 0)
+            WriteLastSelected(g_path, g_pluginNames[selected]);
+    }
 
     const char *filename = g_pluginNames[selected];
     u32 len = strlen(g_path);
@@ -330,6 +557,9 @@ bool     TryToLoadPlugin(Handle process, bool isHomebrew)
 
     // Get title id
     svcGetProcessInfo((s64 *)&tid, process, 0x10001);
+
+    // A plugin asked to replace its file with a newer version: do it now, before opening it
+    ApplyPendingUpdate();
 
     memset(pluginHeader, 0, sizeof(PluginHeader));
     pluginHeader->magic = HeaderMagic;

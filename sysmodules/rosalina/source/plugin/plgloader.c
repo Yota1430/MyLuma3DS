@@ -464,6 +464,42 @@ void     PluginLoader__HandleCommands(void *_ctx)
             break;
         }
 
+        // ---- Fork extensions (see PLGLDR_EXT_* in plgloader.h) ----
+        // Official Luma3DS answers these with "unknown command", so plugins
+        // can detect the fork and fall back to their normal behaviour.
+
+        case 0x800: // Get extension info
+        {
+            if (cmdbuf[0] != IPC_MakeHeader(0x800, 1, 0) || cmdbuf[1] != PLGLDR_EXT_MAGIC)
+            {
+                error(cmdbuf, 0xD900182F);
+                break;
+            }
+
+            cmdbuf[0] = IPC_MakeHeader(0x800, 4, 0);
+            cmdbuf[1] = 0;
+            cmdbuf[2] = PLGLDR_EXT_MAGIC;
+            cmdbuf[3] = PLGLDR_EXT_VERSION;
+            cmdbuf[4] = PLGLDR_EXT_FEATURES;
+            break;
+        }
+
+        case 0x801: // Set pending plugin update (src file replaces dst on next plugin load)
+        {
+            if (cmdbuf[0] != IPC_MakeHeader(0x801, 1, 4) || cmdbuf[1] != PLGLDR_EXT_MAGIC)
+            {
+                error(cmdbuf, 0xD900182F);
+                break;
+            }
+
+            const char *src = (const char *)cmdbuf[3];
+            const char *dst = (const char *)cmdbuf[5];
+
+            cmdbuf[1] = PluginLoader__SetPendingUpdate(src, dst);
+            cmdbuf[0] = IPC_MakeHeader(0x801, 1, 0);
+            break;
+        }
+
         default: // Unknown command
         {
             error(cmdbuf, 0xD900182F);
