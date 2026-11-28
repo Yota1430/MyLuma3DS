@@ -35,6 +35,18 @@ u32         loadSwapFunc(void* startAddr, void* endAddr, void* args);
 u32		    loadExeFunc(void* startAddr, void* endAddr, void* args);
 
 bool     TryToLoadPlugin(Handle process, bool isHomebrew);
+
+// ---- Extensions of this Luma3DS fork (plugins must keep working without them) ----
+// Every extension command must carry this magic, so an unrelated command that
+// official Luma3DS may add later with the same id can't be mistaken for ours.
+#define PLGLDR_EXT_MAGIC            (0x584D4C59) /* "YLMX" */
+#define PLGLDR_EXT_VERSION          (1)
+#define PLGLDR_EXT_FEAT_PENDING_UPD (1u << 0)   ///< 0x801: swap the plugin file on next load
+#define PLGLDR_EXT_FEAT_LAST_SELECT (1u << 1)   ///< 3gx selection menu remembers the last pick
+#define PLGLDR_EXT_FEATURES         (PLGLDR_EXT_FEAT_PENDING_UPD | PLGLDR_EXT_FEAT_LAST_SELECT)
+
+// Register "replace dst with src the next time a plugin is loaded" (saved on the SD card)
+Result   PluginLoader__SetPendingUpdate(const char *src, const char *dst);
 void    PLG__NotifyEvent(PLG_Event event, bool signal);
 void     PLG__SetConfigMemoryStatus(u32 status);
 u32      PLG__GetConfigMemoryStatus(void);
