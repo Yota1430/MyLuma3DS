@@ -1,43 +1,13 @@
 # MyLuma3DS（Luma3DS の非公式改造版）
 
-> [!IMPORTANT]
-> **これは [Luma3DS](https://github.com/LumaTeam/Luma3DS) の非公式の改造版です。** LumaTeam が作った公式版ではありません。
-> この改造版で起きた問題を、LumaTeam（公式）に報告しないでください。問題はこのリポジトリの Issues にお願いします。
->
-> *This is an unofficial modified version of [Luma3DS](https://github.com/LumaTeam/Luma3DS). It is not made or supported by LumaTeam. Please do not report issues with this fork to the official project.*
+**これは [Luma3DS](https://github.com/LumaTeam/Luma3DS) の非公式の改造版です。** LumaTeam が作った公式版ではありません。
+この改造版で起きた問題を、LumaTeam（公式）に報告しないでください。問題はこのリポジトリの Issues にお願いします。
+
+*This is an unofficial modified version of [Luma3DS](https://github.com/LumaTeam/Luma3DS). It is not made or supported by LumaTeam. Please do not report issues with this fork to the official project.*
 
 主に 3GX プラグイン（CTRPluginFramework など）を使いやすくするための機能を足しています。
 足した機能はすべて、**公式の Luma3DS で動くプラグインがそのまま動く**ように作っています（プラグインは、改造版のときだけ便利な機能を使えます）。
 
-## 追加した機能
-
-### 3gx の選択画面
-- `/luma/plugins/<タイトルID>/` に .3gx が 2 つ以上あると、ゲームの起動時にどれを読むか選べます（B でプラグインなしで起動）。
-- 十字キーは押した瞬間だけ反応します（長押しで連続して動きません）。
-- ゲームごとに前回選んだ 3gx を覚えていて（`last_selected.txt`）、最初からそこにカーソルが合います。
-- 一覧には 3gx のタイトルとバージョン（例: `Yota Plugin v1.3.1`）、カーソルの下にファイル名と作者を表示します。
-
-### プラグイン向けの拡張コマンド（PLGLDR `0x800` 番台）
-公式版の今後のコマンドとぶつからないよう、合言葉 `YLMX`（`0x584D4C59`）付きのコマンドだけを受け付けます。公式版ではエラー（未知のコマンド）が返るので、プラグインはそれを見て今までどおりの動きに戻れます。
-
-| コマンド | 内容 |
-|---|---|
-| `0x800` | 改造版かどうかと、使える機能を返す |
-| `0x801` | 差し替え予約: 次にプラグインを読むとき、指定したファイルで 3gx を置き換える（`/luma/plugins/` の中だけ）。動いている 3gx に触らずにアップデートできる |
-| `0x802` | フリーズの見張り: プラグインの合図が決まった時間止まったら、全スレッドの pc / lr / sp を `/luma/plugins/freeze_report.txt` に記録し、「本体を再起動 / 待つ」を選ぶ画面を出す（HOME メニュー・スリープ・Rosalina メニューの間は数えない） |
-| `0x803` | フリーズの記録に、プラグインが渡した文字（例: ON のコードの一覧）を一緒に書く |
-
-### 変更した主なファイル（`sysmodules/rosalina`）
-- `source/plugin/file_loader.c` … 選択画面・前回の選択・差し替え予約
-- `source/plugin/plgloader.c`, `include/plugin/plgloader.h` … 拡張コマンド
-- `source/plugin/watchdog.c`（新規）… フリーズの見張り
-- `source/menu.c`, `include/menu.h` … 見張りの呼び出し
-
-## ライセンス
-元の Luma3DS と同じ **GPLv3**（追加の条件 7.b / 7.c を含む）です。詳しくは [LICENSE.txt](LICENSE.txt) を見てください。
-元の作者の著作権表示はそのまま残しています。Luma3DS を作った LumaTeam と、すべての貢献者に感謝します。
-
----
 
 以下は元の Luma3DS の README です。
 

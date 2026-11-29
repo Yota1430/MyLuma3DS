@@ -527,6 +527,29 @@ void     PluginLoader__HandleCommands(void *_ctx)
             break;
         }
 
+        case 0x804: // Get the exact build of this fork ("git describe", e.g. "v13.5-yota1")
+        {
+            if (cmdbuf[0] != IPC_MakeHeader(0x804, 1, 2) || cmdbuf[1] != PLGLDR_EXT_MAGIC)
+            {
+                error(cmdbuf, 0xD900182F);
+                break;
+            }
+
+            char *out = (char *)cmdbuf[3];
+#ifdef FORK_REVISION
+            strncpy(out, FORK_REVISION, 63);
+#else
+            out[0] = 0;
+#endif
+            out[63] = 0;
+
+            cmdbuf[0] = IPC_MakeHeader(0x804, 1, 2);
+            cmdbuf[1] = 0;
+            cmdbuf[2] = IPC_Desc_Buffer(64, IPC_BUFFER_RW);
+            cmdbuf[3] = (u32)out;
+            break;
+        }
+
         default: // Unknown command
         {
             error(cmdbuf, 0xD900182F);
