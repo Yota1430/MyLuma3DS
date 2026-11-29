@@ -151,6 +151,7 @@ void     PluginLoader__HandleCommands(void *_ctx)
             }
 
             ctx->plgEvent = PLG_OK;
+            PluginWatchdog__Reset(); // A new game: wait for its plugin to enable it again
             svcOpenProcess(&ctx->target, cmdbuf[1]);
 
             if (ctx->useUserLoadParameters && ctx->userLoadParameters.pluginMemoryStrategy == PLG_STRATEGY_MODE3)
@@ -500,6 +501,32 @@ void     PluginLoader__HandleCommands(void *_ctx)
             break;
         }
 
+        case 0x802: // Freeze watchdog heartbeat (timeout in seconds, 0 = disable)
+        {
+            if (cmdbuf[0] != IPC_MakeHeader(0x802, 2, 0) || cmdbuf[1] != PLGLDR_EXT_MAGIC)
+            {
+                error(cmdbuf, 0xD900182F);
+                break;
+            }
+
+            cmdbuf[1] = PluginWatchdog__Heartbeat(cmdbuf[2]);
+            cmdbuf[0] = IPC_MakeHeader(0x802, 1, 0);
+            break;
+        }
+
+        case 0x803: // Freeze watchdog note (text written in the report, e.g. the enabled codes)
+        {
+            if (cmdbuf[0] != IPC_MakeHeader(0x803, 2, 2) || cmdbuf[1] != PLGLDR_EXT_MAGIC)
+            {
+                error(cmdbuf, 0xD900182F);
+                break;
+            }
+
+            cmdbuf[1] = PluginWatchdog__SetNote((const char *)cmdbuf[4], cmdbuf[2]);
+            cmdbuf[0] = IPC_MakeHeader(0x803, 1, 0);
+            break;
+        }
+
         default: // Unknown command
         {
             error(cmdbuf, 0xD900182F);
@@ -604,6 +631,7 @@ void    PluginLoader__HandleKernelEvent(u32 notifId)
 
     if (event == PLG_CFG_EXIT_EVENT)
     {
+        PluginWatchdog__Reset();
         PLG__SetConfigMemoryStatus(PLG_CFG_EXITING);
         if (!ctx->pluginIsSwapped)
         {

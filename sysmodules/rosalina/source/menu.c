@@ -376,6 +376,7 @@ void menuThreadMain(void)
             continue;
 
         Cheat_ApplyCheats();
+        PluginWatchdog__Tick();
 
         u32 kHeld = scanHeldKeys();
 
@@ -396,6 +397,11 @@ void menuThreadMain(void)
 }
 
 static s32 menuRefCount = 0;
+bool menuIsActive(void)
+{
+    return menuRefCount > 0;
+}
+
 void menuEnter(void)
 {
     Draw_Lock();

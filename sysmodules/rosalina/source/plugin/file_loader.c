@@ -34,12 +34,28 @@ static u32     strlen16(const u16 *str)
 #define PLUGIN_NAME_SIZE        104
 #define PLUGIN_MENU_VISIBLE     13
 #define PLUGIN_MENU_NAME_CHARS  45
+#define PLUGIN_MENU_DETAIL_CHARS 50
+#define COLOR_PLUGIN_VERSION    RGB565(0x14, 0x28, 0x14) // gray
 
 #define RES_PLUGIN_NOT_FOUND        MAKERESULT(28, 4, 0, 1018)
 #define RES_PLUGIN_SELECT_CANCELLED MAKERESULT(RL_PERMANENT, RS_CANCELED, RM_LDR, RD_CANCEL_REQUESTED)
 
 // Names of the .3gx files found in the title's plugin folder (UTF-8)
 static char g_pluginNames[MAX_PLUGIN_FILES][PLUGIN_NAME_SIZE];
+
+// Infos read from each .3gx header, shown in the selection menu
+#define PLUGIN_TITLE_SIZE       40
+#define PLUGIN_AUTHOR_SIZE      24
+
+typedef struct
+{
+    char    title[PLUGIN_TITLE_SIZE];   ///< Empty if unreadable or not displayable
+    char    author[PLUGIN_AUTHOR_SIZE];
+    u32     version;                    ///< SYSTEM_VERSION(major, minor, revision), 0 if none
+}   PluginFileInfo;
+
+static PluginFileInfo   g_pluginInfos[MAX_PLUGIN_FILES];
+static _3gx_Header      g_infoHeader;
 
 static int  CompareNoCase(const char *a, const char *b)
 {
@@ -251,6 +267,79 @@ static void     ApplyPendingUpdate(void)
     FSUSER_CloseArchive(sdmc);
 }
 
+// The menu font only has ASCII: drop strings that can't be drawn properly
+// (the file name is shown instead), and trim spaces/line breaks around them
+static void     MakeDisplayable(char *str)
+{
+    char *start = str, *end;
+
+    for (char *c = str; *c; ++c)
+    {
+        if ((u8)*c >= 0x80)
+        {
+            str[0] = 0;
+            return;
+        }
+        if (*c < 0x20)
+            *c = ' ';
+    }
+
+    while (*start == ' ')
+        ++start;
+    end = start + strlen(start);
+    while (end > start && end[-1] == ' ')
+        --end;
+    *end = 0;
+    memmove(str, start, end - start + 1);
+}
+
+// Read the title, author and version of a .3gx (path: full path of the file)
+static void     ReadPluginFileInfo(const char *path, PluginFileInfo *info)
+{
+    IFile   file;
+    u16     headerSize = 0;
+
+    memset(info, 0, sizeof(PluginFileInfo));
+
+    if (R_FAILED(IFile_Open(&file, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, path), FS_OPEN_READ)))
+        return;
+
+    if (R_SUCCEEDED(Check_3gx_Magic(&file, &headerSize))
+        && R_SUCCEEDED(Read_3gx_Header(&file, &g_infoHeader, headerSize)))
+    {
+        _3gx_Infos *infos = &g_infoHeader.infos;
+
+        info->version = g_infoHeader.version;
+        if (infos->titleLen)
+            Read_3gx_String(&file, (u32)infos->titleMsg, infos->titleLen, info->title, sizeof(info->title));
+        if (infos->authorLen)
+            Read_3gx_String(&file, (u32)infos->authorMsg, infos->authorLen, info->author, sizeof(info->author));
+
+        MakeDisplayable(info->title);
+        MakeDisplayable(info->author);
+    }
+
+    IFile_Close(&file);
+}
+
+// Copy str into out, cut with "..." so it fits in maxChars characters
+static void     FitString(char *out, u32 outSize, const char *str, u32 maxChars)
+{
+    u32 len = strlen(str);
+
+    if (maxChars >= outSize)
+        maxChars = outSize - 1;
+
+    if (len <= maxChars)
+    {
+        strcpy(out, str);
+        return;
+    }
+
+    memcpy(out, str, maxChars - 3);
+    strcpy(out + maxChars - 3, "...");
+}
+
 // True only on the frame the key goes from released to pressed (no auto-repeat)
 static inline bool isPressed(u32 held, u32 prevHeld, u32 key)
 {
@@ -262,6 +351,8 @@ static inline bool isPressed(u32 held, u32 prevHeld, u32 key)
 static s32  SelectPluginFile(u64 tid, const u8 *order, u32 count, u32 initialCursor)
 {
     char    buffer[64];
+    char    line[64];
+    u32     posX;
     u32     cursor = initialCursor < count ? initialCursor : 0;
     u32     held = 0;
     u32     prevHeld = 0;
@@ -302,19 +393,44 @@ static s32  SelectPluginFile(u64 tid, const u8 *order, u32 count, u32 initialCur
 
             for (u32 i = first; i < last; ++i, posY += SPACING_Y)
             {
-                const char *name = g_pluginNames[order[i]];
-                u32 len = strlen(name);
+                const PluginFileInfo *info = &g_pluginInfos[order[i]];
+                char    version[40] = "";
+                u32     versionLen = 0;
 
-                if (len > PLUGIN_MENU_NAME_CHARS)
+                // "Title  v1.2.3" (the file name if the plugin has no displayable title)
+                if (info->version)
                 {
-                    memcpy(buffer, name, PLUGIN_MENU_NAME_CHARS - 3);
-                    strcpy(buffer + PLUGIN_MENU_NAME_CHARS - 3, "...");
-                    name = buffer;
+                    sprintf(version, " v%lu.%lu.%lu", GET_VERSION_MAJOR(info->version),
+                            GET_VERSION_MINOR(info->version), GET_VERSION_REVISION(info->version));
+                    versionLen = strlen(version);
                 }
+
+                FitString(line, sizeof(line), info->title[0] ? info->title : g_pluginNames[order[i]],
+                          PLUGIN_MENU_NAME_CHARS - versionLen);
 
                 if (i == cursor)
                     Draw_DrawCharacter(10, posY, COLOR_TITLE, '>');
-                Draw_DrawString(30, posY, i == cursor ? COLOR_GREEN : COLOR_WHITE, name);
+                Draw_DrawString(30, posY, i == cursor ? COLOR_GREEN : COLOR_WHITE, line);
+                posX = 30 + strlen(line) * SPACING_X; // Draw_DrawString returns the Y position
+                if (versionLen)
+                    Draw_DrawString(posX, posY, COLOR_PLUGIN_VERSION, version);
+            }
+
+            // Details of the plugin under the cursor
+            {
+                const PluginFileInfo *info = &g_pluginInfos[order[cursor]];
+                char    text[PLUGIN_NAME_SIZE + 8];
+
+                snprintf(text, sizeof(text), "File: %s", g_pluginNames[order[cursor]]);
+                FitString(line, sizeof(line), text, PLUGIN_MENU_DETAIL_CHARS);
+                Draw_DrawString(10, 190, COLOR_WHITE, line);
+
+                if (info->author[0])
+                {
+                    snprintf(text, sizeof(text), "Author: %s", info->author);
+                    FitString(line, sizeof(line), text, PLUGIN_MENU_DETAIL_CHARS);
+                    Draw_DrawString(10, 200, COLOR_WHITE, line);
+                }
             }
 
             Draw_DrawString(10, 220, COLOR_TITLE, "[A] Load   [B] Start without plugin");
@@ -450,6 +566,22 @@ exit:
         // Put the cursor on the plugin chosen last time for this title
         static char lastName[PLUGIN_NAME_SIZE];
         u32         initialCursor = 0;
+
+        // Title / author / version of each plugin for the menu
+        {
+            static char filePath[256];
+            u32         dirLen = strlen(g_path);
+
+            for (u32 i = 0; i < count; ++i)
+            {
+                memset(&g_pluginInfos[i], 0, sizeof(PluginFileInfo));
+                if (dirLen + strlen(g_pluginNames[i]) >= sizeof(filePath))
+                    continue;
+                strcpy(filePath, g_path);
+                strcat(filePath, g_pluginNames[i]);
+                ReadPluginFileInfo(filePath, &g_pluginInfos[i]);
+            }
+        }
 
         ReadLastSelected(g_path, lastName, sizeof(lastName));
         for (u32 i = 0; lastName[0] && i < count; ++i)
