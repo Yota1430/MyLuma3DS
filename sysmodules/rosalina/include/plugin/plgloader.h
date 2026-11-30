@@ -45,7 +45,8 @@ bool     TryToLoadPlugin(Handle process, bool isHomebrew);
 #define PLGLDR_EXT_FEAT_LAST_SELECT (1u << 1)   ///< 3gx selection menu remembers the last pick
 #define PLGLDR_EXT_FEAT_WATCHDOG    (1u << 2)   ///< 0x802: freeze watchdog (heartbeats)
 #define PLGLDR_EXT_FEAT_WD_NOTE     (1u << 3)   ///< 0x803: text saved with the freeze report
-#define PLGLDR_EXT_FEATURES         (PLGLDR_EXT_FEAT_PENDING_UPD | PLGLDR_EXT_FEAT_LAST_SELECT | PLGLDR_EXT_FEAT_WATCHDOG | PLGLDR_EXT_FEAT_WD_NOTE)
+#define PLGLDR_EXT_FEAT_FORK_REV    (1u << 4)   ///< 0x804: exact build of this fork (git describe)
+#define PLGLDR_EXT_FEATURES         (PLGLDR_EXT_FEAT_PENDING_UPD | PLGLDR_EXT_FEAT_LAST_SELECT | PLGLDR_EXT_FEAT_WATCHDOG | PLGLDR_EXT_FEAT_WD_NOTE | PLGLDR_EXT_FEAT_FORK_REV)
 
 // Register "replace dst with src the next time a plugin is loaded" (saved on the SD card)
 Result   PluginLoader__SetPendingUpdate(const char *src, const char *dst);
