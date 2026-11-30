@@ -8,6 +8,7 @@
 #include "utils.h"
 #include "menu.h"
 #include "draw.h"
+#include "yota_data.h"
 
 // Use a global to avoid stack overflow, those structs are quite heavy
 static FS_DirectoryEntry   g_entries[10];
@@ -75,23 +76,35 @@ static int  CompareNoCase(const char *a, const char *b)
 }
 
 // ---------------------------------------------------------------------------
-//  Last selected plugin (per title): /luma/plugins/<tid>/last_selected.txt
+//  Last selected plugin (per title): section LAST_SELECTED of /luma/YotaLuma3DS_Data.bin
+//  (it used to be /luma/plugins/<tid>/last_selected.txt: read once, then moved there)
 // ---------------------------------------------------------------------------
-static const char *g_lastSelectedName = "last_selected.txt";
+#define LAST_SELECTED_MAX   24  // Titles remembered (the oldest one is forgotten)
 
-// dirPath: "/luma/plugins/<tid>/" (with the trailing slash)
-static void     ReadLastSelected(const char *dirPath, char *out, u32 outSize)
+typedef struct
 {
-    char    path[256];
-    IFile   file;
-    u64     total = 0;
+    u64     titleId;
+    char    name[PLUGIN_NAME_SIZE];     // File name of the .3gx (UTF-8)
+}   LastSelected;
+
+static LastSelected g_lastSelected[LAST_SELECTED_MAX];  // Most recent first
+
+static const char  *g_legacyLastSelectedName = "last_selected.txt";
+
+// Old /luma/plugins/<tid>/last_selected.txt (dirPath with the trailing slash). Deleted once read
+static void     ReadLegacyLastSelected(const char *dirPath, char *out, u32 outSize)
+{
+    char        path[256];
+    IFile       file;
+    u64         total = 0;
+    FS_Archive  sdmc = 0;
 
     out[0] = 0;
-    if (strlen(dirPath) + strlen(g_lastSelectedName) >= sizeof(path))
+    if (strlen(dirPath) + strlen(g_legacyLastSelectedName) >= sizeof(path))
         return;
 
     strcpy(path, dirPath);
-    strcat(path, g_lastSelectedName);
+    strcat(path, g_legacyLastSelectedName);
 
     if (R_FAILED(IFile_Open(&file, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, path), FS_OPEN_READ)))
         return;
@@ -111,28 +124,77 @@ static void     ReadLastSelected(const char *dirPath, char *out, u32 outSize)
             break;
         }
     }
+
+    if (R_SUCCEEDED(FSUSER_OpenArchive(&sdmc, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""))))
+    {
+        FSUSER_DeleteFile(sdmc, fsMakePath(PATH_ASCII, path));
+        FSUSER_CloseArchive(sdmc);
+    }
 }
 
-static void     WriteLastSelected(const char *dirPath, const char *name)
+static u32      LoadLastSelected(void)
 {
-    char    path[256];
-    IFile   file;
-    u64     total = 0;
-    u32     len = strlen(name);
+    u32 size = YotaData_Read(YOTADATA_SECTION_LAST_SELECTED, g_lastSelected, sizeof(g_lastSelected));
+    u32 count = size / sizeof(LastSelected);
 
-    if (strlen(dirPath) + strlen(g_lastSelectedName) >= sizeof(path))
-        return;
+    if (count > LAST_SELECTED_MAX)
+        count = LAST_SELECTED_MAX;
+    for (u32 i = 0; i < count; ++i)
+        g_lastSelected[i].name[PLUGIN_NAME_SIZE - 1] = 0;
+    return count;
+}
 
-    strcpy(path, dirPath);
-    strcat(path, g_lastSelectedName);
+static void     WriteLastSelected(u64 tid, const char *name)
+{
+    u32 count = LoadLastSelected();
+    u32 index = count;
 
-    if (R_FAILED(IFile_Open(&file, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, path),
-                            FS_OPEN_CREATE | FS_OPEN_WRITE)))
-        return;
+    // Its old place (or the last one, forgotten, when the list is full)
+    for (u32 i = 0; i < count; ++i)
+    {
+        if (g_lastSelected[i].titleId == tid)
+        {
+            index = i;
+            break;
+        }
+    }
+    if (index == count)
+    {
+        if (count < LAST_SELECTED_MAX)
+            ++count;
+        else
+            index = LAST_SELECTED_MAX - 1;
+    }
 
-    IFile_SetSize(&file, len);
-    IFile_Write(&file, &total, name, len, FS_WRITE_FLUSH);
-    IFile_Close(&file);
+    // Move it to the top
+    memmove(&g_lastSelected[1], &g_lastSelected[0], index * sizeof(LastSelected));
+    memset(&g_lastSelected[0], 0, sizeof(LastSelected));
+    g_lastSelected[0].titleId = tid;
+    strncpy(g_lastSelected[0].name, name, PLUGIN_NAME_SIZE - 1);
+
+    YotaData_Write(YOTADATA_SECTION_LAST_SELECTED, g_lastSelected, count * sizeof(LastSelected));
+}
+
+// dirPath: "/luma/plugins/<tid>/" (with the trailing slash), only to read the old file
+static void     ReadLastSelected(u64 tid, const char *dirPath, char *out, u32 outSize)
+{
+    u32 count = LoadLastSelected();
+
+    out[0] = 0;
+    for (u32 i = 0; i < count; ++i)
+    {
+        if (g_lastSelected[i].titleId == tid)
+        {
+            strncpy(out, g_lastSelected[i].name, outSize - 1);
+            out[outSize - 1] = 0;
+            return;
+        }
+    }
+
+    // Not there yet: take the old last_selected.txt, and move it into the data file
+    ReadLegacyLastSelected(dirPath, out, outSize);
+    if (out[0])
+        WriteLastSelected(tid, out);
 }
 
 // ---------------------------------------------------------------------------
@@ -583,7 +645,7 @@ exit:
             }
         }
 
-        ReadLastSelected(g_path, lastName, sizeof(lastName));
+        ReadLastSelected(tid, g_path, lastName, sizeof(lastName));
         for (u32 i = 0; lastName[0] && i < count; ++i)
         {
             if (strcmp(g_pluginNames[order[i]], lastName) == 0)
@@ -597,7 +659,7 @@ exit:
             return RES_PLUGIN_SELECT_CANCELLED;
 
         if (strcmp(g_pluginNames[selected], lastName) != 0)
-            WriteLastSelected(g_path, g_pluginNames[selected]);
+            WriteLastSelected(tid, g_pluginNames[selected]);
     }
 
     const char *filename = g_pluginNames[selected];
