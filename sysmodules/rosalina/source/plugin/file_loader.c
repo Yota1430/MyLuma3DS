@@ -16,6 +16,10 @@ static FS_DirectoryEntry   g_entries[10];
 static char        g_path[256];
 static const char *g_dirPath = "/luma/plugins/%016llX";
 static const char *g_defaultPath = "/luma/plugins/default.3gx";
+// Fork extension: the Yota Plugin build made for every game, loaded for any title that has no plugin of its own
+// (before default.3gx). The plugin keeps its per-title files in /YotaFiles/Nocheat/<title id>/
+static const char *g_anyTitleDir = "/YotaFiles/";
+static const char *g_anyTitlePath = "/YotaFiles/YotaPlugin-Nocheat.3gx";
 
 // pluginLoader.s
 void        gamePatchFunc(void);
@@ -223,7 +227,7 @@ static bool     EndsWithNoCase(const char *str, const char *suffix)
     return len >= slen && CompareNoCase(str + len - slen, suffix) == 0;
 }
 
-// Only allow files of the plugins folder, so a plugin can't use this to move system files around
+// Only allow files of the plugins folders, so a plugin can't use this to move system files around
 static bool     IsValidPluginFilePath(const char *path)
 {
     static const char *root = "/luma/plugins/";
@@ -231,7 +235,9 @@ static bool     IsValidPluginFilePath(const char *path)
 
     if (len == 0 || len >= 256 - 4) // keep room for ".bak"
         return false;
-    if (strncmp(path, root, strlen(root)) != 0)
+    // /YotaFiles/ itself only (the build for any title and its update), not its sub folders
+    if (strncmp(path, root, strlen(root)) != 0
+        && (strncmp(path, g_anyTitleDir, strlen(g_anyTitleDir)) != 0 || strchr(path + strlen(g_anyTitleDir), '/') != NULL))
         return false;
     if (strstr(path, "..") != NULL || strchr(path, '\\') != NULL)
         return false;
@@ -689,6 +695,13 @@ static Result   OpenPluginFile(u64 tid, IFile *plugin)
 
     if (R_FAILED(res) || OpenFile(plugin, g_path))
     {
+        // No plugin for this title: the build made for any game, if it's there
+        if (!OpenFile(plugin, g_anyTitlePath))
+        {
+            PluginLoaderCtx.pluginPath = g_anyTitlePath;
+            return 0;
+        }
+
         // Try to open default plugin
         if (OpenFile(plugin, g_defaultPath))
             return -1;
