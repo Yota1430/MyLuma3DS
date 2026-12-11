@@ -76,12 +76,20 @@ static void     Load(void)
 
     g_size = 0;
 
-    if (R_SUCCEEDED(IFile_Open(&file, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, YOTADATA_PATH), FS_OPEN_READ)))
+    // A power cut between deleting the file and renaming the new one (Save) leaves only the temporary file
+    static const char *paths[] = { YOTADATA_PATH, YOTADATA_TEMP_PATH };
+
+    for (u32 i = 0; i < 2 && g_size == 0; ++i)
     {
+        if (R_FAILED(IFile_Open(&file, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, paths[i]), FS_OPEN_READ)))
+            continue;
+        fileSize = total = 0;
         if (R_SUCCEEDED(IFile_GetSize(&file, &fileSize)) && fileSize >= sizeof(YotaDataHeader) && fileSize <= sizeof(g_buf)
             && R_SUCCEEDED(IFile_Read(&file, &total, g_buf, (u32)fileSize)) && total == fileSize)
             g_size = (u32)fileSize;
         IFile_Close(&file);
+        if (g_size != 0 && !IsValid())
+            g_size = 0;
     }
 
     if (!IsValid())

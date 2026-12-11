@@ -39,6 +39,7 @@
 #include "plugin.h"
 #include "menus/screen_filters.h"
 #include "shell.h"
+#include "fork_revision.h"
 
 //#define ROSALINA_MENU_SELF_SCREENSHOT 1 // uncomment this to enable the feature
 
@@ -377,6 +378,7 @@ void menuThreadMain(void)
 
         Cheat_ApplyCheats();
         PluginWatchdog__Tick();
+        PluginLoader__CrashGuardTick();
 
         u32 kHeld = scanHeldKeys();
 
@@ -525,7 +527,10 @@ static void menuDraw(Menu *menu, u32 selected)
     else
         Draw_DrawFormattedString(SCREEN_BOT_WIDTH - 10 - SPACING_X * 19, SCREEN_BOT_HEIGHT - 20, COLOR_WHITE, "%19s", "");
 
-    if(isRelease)
+    // Fork extension: show the build of this fork (e.g. "v13.5-yota3"), cut to leave room for the battery info
+    if(forkRevision[0] != 0)
+        Draw_DrawFormattedString(10, SCREEN_BOT_HEIGHT - 20, COLOR_TITLE, "Luma3DS %.20s", forkRevision);
+    else if(isRelease)
         Draw_DrawFormattedString(10, SCREEN_BOT_HEIGHT - 20, COLOR_TITLE, "Luma3DS %s", versionString);
     else
         Draw_DrawFormattedString(10, SCREEN_BOT_HEIGHT - 20, COLOR_TITLE, "Luma3DS %s-%08lx", versionString, commitHash);

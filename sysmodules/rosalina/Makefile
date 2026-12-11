@@ -36,8 +36,17 @@ DEFINES :=	-D__3DS__ -DHBLDR_DEFAULT_3DSX_TID="0x$(HBLDR_DEFAULT_3DSX_TID)ULL" -
 
 # Fork extension: the exact build (e.g. "v13.5-yota1", "v13.5-yota1-3-gabcdef12-dirty") for PLGLDR command 0x804,
 # so plugins can tell whether a newer release of this fork exists
-FORK_REVISION	:=	$(shell git describe --tags --match v[0-9]* --abbrev=8 --dirty 2>/dev/null)
+FORK_REVISION	:=	$(shell git describe --tags --match 'v[0-9]*' --abbrev=8 --dirty 2>/dev/null)
 DEFINES +=	-DFORK_REVISION="\"$(FORK_REVISION)\""
+
+# Only fork_revision.c uses it: rebuild that file when "git describe" changes (new tag, commit, or -dirty),
+# otherwise the menus and 0x804 keep showing the old build
+ifneq ($(BUILD),$(notdir $(CURDIR)))
+FORK_REVISION_STAMP	:=	$(BUILD)/fork_revision.txt
+ifneq ($(FORK_REVISION),$(shell cat $(FORK_REVISION_STAMP) 2>/dev/null))
+$(shell mkdir -p $(BUILD) && echo '$(FORK_REVISION)' > $(FORK_REVISION_STAMP) && rm -f $(BUILD)/fork_revision.o)
+endif
+endif
 
 FALSEPOSITIVES := -Wno-array-bounds -Wno-stringop-overflow -Wno-stringop-overread
 CFLAGS	:=	-g -std=gnu11 -Wall -Wextra -Werror -Wno-unused-value -Os -mword-relocations \

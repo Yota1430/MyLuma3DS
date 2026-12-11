@@ -9,6 +9,7 @@
 #include "memory.h"
 #include "sleep.h"
 #include "task_runner.h"
+#include "fork_revision.h"
 
 #define PLGLDR_VERSION (SYSTEM_VERSION(1, 0, 3))
 
@@ -536,11 +537,7 @@ void     PluginLoader__HandleCommands(void *_ctx)
             }
 
             char *out = (char *)cmdbuf[3];
-#ifdef FORK_REVISION
-            strncpy(out, FORK_REVISION, 63);
-#else
-            out[0] = 0;
-#endif
+            strncpy(out, forkRevision, 63);
             out[63] = 0;
 
             cmdbuf[0] = IPC_MakeHeader(0x804, 1, 2);
@@ -636,6 +633,8 @@ static void WaitForProcessTerminated(void *arg)
     ctx->pluginMemoryStrategy = PLG_STRATEGY_SWAP;
     ctx->eventsSelfManaged = false;
     ctx->isMemPrivate = false;
+    ctx->isLegacyPlugin = false;
+    ctx->isLegacyRawPlugin = false;
     g_blockMenuOpen = 0;
     MemoryBlock__ResetSwapSettings();
 }
@@ -655,6 +654,7 @@ void    PluginLoader__HandleKernelEvent(u32 notifId)
     if (event == PLG_CFG_EXIT_EVENT)
     {
         PluginWatchdog__Reset();
+        PluginLoader__CrashGuardOnExit();
         PLG__SetConfigMemoryStatus(PLG_CFG_EXITING);
         if (!ctx->pluginIsSwapped)
         {
