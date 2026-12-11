@@ -39,6 +39,7 @@
 #include "ifile.h"
 #include "memory.h"
 #include "fmt.h"
+#include "fork_revision.h"
 #include "process_patches.h"
 #include "luma_config.h"
 
@@ -146,6 +147,18 @@ void RosalinaMenu_ShowSystemInfo(void)
         {
             posY = Draw_DrawFormattedString(10, posY, COLOR_WHITE, "Top screen type:    %s\n", topScreenType);
             posY = Draw_DrawFormattedString(10, posY, COLOR_WHITE, "Bottom screen type: %s\n\n", bottomScreenType);
+        }
+
+        // Fork extension: the version of Luma3DS this fork is based on, and the exact build of the fork
+        {
+            s64 out;
+            svcGetSystemInfo(&out, 0x10000, 0);
+            u32 lver = (u32)out;
+            svcGetSystemInfo(&out, 0x10000, 1);
+            u32 commitHash = (u32)out;
+
+            posY = Draw_DrawFormattedString(10, posY, COLOR_WHITE, "Luma3DS version:    v%lu.%lu.%lu (%08lx)\n", GET_VERSION_MAJOR(lver), GET_VERSION_MINOR(lver), GET_VERSION_REVISION(lver), commitHash);
+            posY = Draw_DrawFormattedString(10, posY, COLOR_WHITE, "MyLuma3DS build:    %s\n\n", forkRevision[0] != 0 ? forkRevision : "unknown");
         }
 
         posY = Draw_DrawFormattedString(10, posY, COLOR_WHITE, "Kernel version:     %lu.%lu-%lu\n\n", GET_VERSION_MAJOR(kver), GET_VERSION_MINOR(kver), GET_VERSION_REVISION(kver));

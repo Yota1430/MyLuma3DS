@@ -4,6 +4,15 @@
 
 #define _3GX_MAGIC (0x3330303024584733) /* "3GX$0003" */
 
+// Fork extension: Check_3gx_Magic gives this header size for an old "3GX$0001" plugin
+// (CTRPluginFramework 0.5.1 - 0.7.x, made for the Luma3DS 9.1 - 10.x plugin loader).
+// Read_3gx_Header converts its header, and the plugin is loaded without a loading function.
+#define _3GX_LEGACY_HEADER_SIZE (1)
+// Same, for the first "3GX$0001" format (November 2018, CTRPluginFramework 0.5.1: the whole
+// plugin is one raw binary). Its PluginHeader is older (isDefaultPlugin at 0x18) and it
+// doesn't answer the loader's events.
+#define _3GX_LEGACY_RAW_HEADER_SIZE (2)
+
 typedef struct CTR_PACKED
 {
     u32             authorLen;
@@ -90,6 +99,10 @@ Result  Check_3gx_Magic(IFile *file, u16* headerSizeOut);
 Result  Read_3gx_Header(IFile *file, _3gx_Header *header, u16 headerSize);
 Result  Read_3gx_String(IFile *file, u32 offset, u32 len, char *out, u32 outSize);
 Result  Read_3gx_IsTargetCompatible(IFile *file, _3gx_Header *header, u32 titleId, bool *compatible);
+// Fork extension: "made for" list of a "3GX$0002" plugin that loads in any game (its targets are empty),
+// only used to gray it out in the 3gx menu. compatible is true if it has none.
+//   u32 at 0x0C (unused by "3GX$0002"): file offset of  u32 "YTGT", u32 count, u32 lowTitleIds[count]
+Result  Read_3gx_IsMadeFor(IFile *file, _3gx_Header *header, u32 titleId, bool *compatible);
 Result  Read_3gx_LoadSegments(IFile *file, _3gx_Header *header, void *dst);
 Result  Read_3gx_EmbeddedPayloads(IFile *file, _3gx_Header *header);
 Result  Set_3gx_LoadParams(u32* loadFunc, u32* params);
