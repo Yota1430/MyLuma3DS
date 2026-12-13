@@ -42,11 +42,14 @@
 #include "fork_revision.h"
 #include "process_patches.h"
 #include "luma_config.h"
+#include "tiny_jpeg.h"
+#include "yota_data.h"
 
 Menu rosalinaMenu = {
     "Rosalina menu",
     {
         { "Take screenshot", METHOD, .method = &RosalinaMenu_TakeScreenshot },
+        { "Screenshot layout: [Separate]", METHOD, .method = &RosalinaMenu_ToggleScreenshotLayout },
         { "Screen filters...", MENU, .menu = &screenFiltersMenu },
         { "Cheats...", METHOD, .method = &RosalinaMenu_Cheats },
         { "", METHOD, .method = PluginLoader__MenuCallback},
@@ -268,51 +271,225 @@ void RosalinaMenu_ShowCredits(void)
 static s64 timeSpentConvertingScreenshot = 0;
 static s64 timeSpentWritingScreenshot = 0;
 
-static Result RosalinaMenu_WriteScreenshot(IFile *file, u32 width, bool top, bool left)
+// スクリーンショットは JPEG で保存する（BMP だと 1 枚 288KB〜1.1MB になるため）。
+// JPEG は 8x8 のブロックごとに作るので、画面を 8 行ずつ BGR8 に変換して、tiny_jpeg に 1 画素ずつわたす。
+// 使うメモリは、tiny_jpeg の作業用（約 9KB）+ 8 行ぶん（800px のとき 19KB）+ 書き出し用（最大 16KB）。
+#define SCREENSHOT_JPEG_QUALITY     2       // 1〜3（3 がいちばんきれいで大きい）
+#define SCREENSHOT_BAND_LINES       8
+#define SCREENSHOT_OUT_BUFFER_SIZE  0x4000
+#define SCREENSHOT_OUT_BUFFER_MIN   0x400
+
+// 画像の中の、1 つの画面を置く場所
+typedef struct ScreenshotRegion
 {
+    u32 y;              // 画像の最初の行
+    u32 x;              // 画像の最初の列
+    u32 fbWidth;        // 画面の横の画素数（400・800・320）
+    u32 scaleX;         // 画面の 1 画素を、画像の何画素にするか
+    u32 scaleY;
+    bool top;
+    bool left;
+} ScreenshotRegion;
+
+typedef struct ScreenshotJpegContext
+{
+    IFile *file;
+    Result res;
+    u8 *band;           // SCREENSHOT_BAND_LINES 行ぶんの BGR8（下の行が先。横は画面の画素数のまま）
+    u32 width;          // 画像の大きさ
+    u32 height;
+    ScreenshotRegion regions[2];    // 上から順に。下の画面は regions[1]（上下を 1 枚にするとき）
+    u32 regionCount;
+    s32 bandStart;      // band に入っている最初の行（上から数える）。-1 = まだ
+    u8 *out;            // 書き出し用
+    u32 outSize;
+    u32 outCount;
+} ScreenshotJpegContext;
+
+static void RosalinaMenu_FlushScreenshotData(ScreenshotJpegContext *ctx)
+{
+    if (ctx->outCount == 0 || R_FAILED(ctx->res))
+        return;
+
     u64 total;
-    Result res = 0;
-    u32 lineSize = 3 * width;
+    s64 t0 = svcGetSystemTick();
+    ctx->res = IFile_Write(ctx->file, &total, ctx->out, ctx->outCount, 0);
+    timeSpentWritingScreenshot += svcGetSystemTick() - t0;
+    ctx->outCount = 0;
+}
 
-    // When dealing with 800px mode (800x240 with half-width pixels), duplicate each line
-    // to restore aspect ratio and obtain faithful 800x480 screenshots
-    u32 scaleFactorY = width > 400 ? 2 : 1;
-    u32 numLinesScaled = 240 * scaleFactorY;
-    u32 remaining = lineSize * numLinesScaled;
+static void RosalinaMenu_WriteScreenshotData(void *context, void *data, int size)
+{
+    ScreenshotJpegContext *ctx = (ScreenshotJpegContext *)context;
+    const u8 *src = (const u8 *)data;
 
-    TRY(Draw_AllocateFramebufferCacheForScreenshot(remaining));
-
-    u8 *framebufferCache = (u8 *)Draw_GetFramebufferCache();
-    u8 *framebufferCacheEnd = framebufferCache + Draw_GetFramebufferCacheSize();
-
-    u8 *buf = framebufferCache;
-    Draw_CreateBitmapHeader(framebufferCache, width, numLinesScaled);
-    const u32 headerSize = 0x40;
-    buf += headerSize;
-
-    u32 y = 0;
-    // Our buffer might be smaller than the size of the screenshot...
-    while (remaining != 0)
+    while (size > 0 && R_SUCCEEDED(ctx->res))
     {
-        s64 t0 = svcGetSystemTick();
-        u32 available = (u32)(framebufferCacheEnd - buf);
-        u32 size = available < remaining ? available : remaining;
-        u32 nlines = size / (lineSize * scaleFactorY);
-        Draw_ConvertFrameBufferLines(buf, width, y, nlines, scaleFactorY, top, left);
-
-        s64 t1 = svcGetSystemTick();
-        timeSpentConvertingScreenshot += t1 - t0;
-        TRY(IFile_Write(file, &total, framebufferCache, (y == 0 ? headerSize : 0) + lineSize * nlines * scaleFactorY, 0)); // don't forget to write the header
-        timeSpentWritingScreenshot += svcGetSystemTick() - t1;
-
-        y += nlines;
-        remaining -= lineSize * nlines * scaleFactorY;
-        buf = framebufferCache;
+        u32 n = ctx->outSize - ctx->outCount;
+        if (n > (u32)size)
+            n = (u32)size;
+        memcpy(ctx->out + ctx->outCount, src, n);
+        ctx->outCount += n;
+        src += n;
+        size -= (int)n;
+        if (ctx->outCount == ctx->outSize)
+            RosalinaMenu_FlushScreenshotData(ctx);
     }
+}
+
+// tiny_jpeg から呼ばれる。src は ScreenshotJpegContext
+// 画面の境目（240・480 行）は 8 の倍数なので、8 行のまとまりが 2 つの画面にまたがることはない
+void tje_custom_pixel(const unsigned char *src, int x, int y, uint8_t *r, uint8_t *g, uint8_t *b)
+{
+    ScreenshotJpegContext *ctx = (ScreenshotJpegContext *)src;
+    const ScreenshotRegion *region = &ctx->regions[0];
+
+    if (ctx->regionCount > 1 && (u32)y >= ctx->regions[1].y)
+        region = &ctx->regions[1];
+
+    if (ctx->bandStart < 0 || y < ctx->bandStart || y >= ctx->bandStart + SCREENSHOT_BAND_LINES)
+    {
+        // フレームバッファの行は下から数えるので、画面の上から n 行目は下から (高さ - 1 - n) 行目
+        u32 start = (u32)y & ~(SCREENSHOT_BAND_LINES - 1);
+        u32 regionHeight = 240 * region->scaleY;
+        u32 firstFromBottom = regionHeight - SCREENSHOT_BAND_LINES - (start - region->y);
+        Draw_ConvertFrameBufferLines(ctx->band, region->fbWidth, firstFromBottom / region->scaleY,
+            SCREENSHOT_BAND_LINES / region->scaleY, region->scaleY, region->top, region->left);
+        ctx->bandStart = (s32)start;
+    }
+
+    // 画面の横に余った所（上下を 1 枚にしたときの、下の画面の左右）は黒
+    if ((u32)x < region->x || (u32)x >= region->x + region->fbWidth * region->scaleX)
+    {
+        *r = *g = *b = 0;
+        return;
+    }
+
+    u32 fx = ((u32)x - region->x) / region->scaleX;
+    u32 row = SCREENSHOT_BAND_LINES - 1 - (u32)(y - ctx->bandStart);
+    const u8 *px = ctx->band + (fx + region->fbWidth * row) * 3;
+    *b = px[0];
+    *g = px[1];
+    *r = px[2];
+}
+
+// 1 つの画面だけのとき：regions[0] だけ。上下を 1 枚にするとき：regions[0] が上、regions[1] が下
+static Result RosalinaMenu_WriteScreenshotImage(IFile *file, const ScreenshotRegion *regions, u32 regionCount, u32 width, u32 height)
+{
+    Result res = 0;
+
+    u32 maxFbWidth = 0;
+    for (u32 i = 0; i < regionCount; i++)
+        if (regions[i].fbWidth > maxFbWidth)
+            maxFbWidth = regions[i].fbWidth;
+
+    u32 stateSize = (tje_state_size() + 7) & ~7;
+    u32 bandSize = 3 * maxFbWidth * SCREENSHOT_BAND_LINES;
+    u32 wanted = (stateSize + bandSize + SCREENSHOT_OUT_BUFFER_SIZE + 0xFFF) & ~0xFFF;
+
+    TRY(Draw_AllocateFramebufferCacheForScreenshot(wanted));
+
+    u8 *work = (u8 *)Draw_GetFramebufferCache();
+    u32 workSize = Draw_GetFramebufferCacheSize();
+    if (work == NULL || workSize < stateSize + bandSize + SCREENSHOT_OUT_BUFFER_MIN)
+    {
+        res = MAKERESULT(RL_PERMANENT, RS_OUTOFRESOURCE, RM_APPLICATION, RD_OUT_OF_MEMORY);
+        goto end;
+    }
+
+    ScreenshotJpegContext ctx = {
+        .file = file,
+        .res = 0,
+        .band = work + stateSize,
+        .width = width,
+        .height = height,
+        .regionCount = regionCount,
+        .bandStart = -1,
+        .out = work + stateSize + bandSize,
+        .outSize = workSize - stateSize - bandSize,
+        .outCount = 0,
+    };
+    for (u32 i = 0; i < regionCount; i++)
+        ctx.regions[i] = regions[i];
+    if (ctx.outSize > SCREENSHOT_OUT_BUFFER_SIZE)
+        ctx.outSize = SCREENSHOT_OUT_BUFFER_SIZE;
+
+    s64 t0 = svcGetSystemTick();
+    s64 writing0 = timeSpentWritingScreenshot;
+    int ok = tje_encode_with_state(work, RosalinaMenu_WriteScreenshotData, &ctx, SCREENSHOT_JPEG_QUALITY,
+                                   (int)ctx.width, (int)ctx.height, 3, (const unsigned char *)&ctx);
+    RosalinaMenu_FlushScreenshotData(&ctx);
+    timeSpentConvertingScreenshot += (svcGetSystemTick() - t0) - (timeSpentWritingScreenshot - writing0);
+
+    res = ctx.res;
+    if (R_SUCCEEDED(res) && !ok)
+        res = MAKERESULT(RL_PERMANENT, RS_INVALIDARG, RM_APPLICATION, RD_INVALID_SIZE);
+
     end:
 
     Draw_FreeFramebufferCache();
     return res;
+}
+
+// 1 つの画面を 1 枚の画像にする
+static Result RosalinaMenu_WriteScreenshot(IFile *file, u32 width, bool top, bool left)
+{
+    // When dealing with 800px mode (800x240 with half-width pixels), duplicate each line
+    // to restore aspect ratio and obtain faithful 800x480 screenshots
+    u32 scaleFactorY = width > 400 ? 2 : 1;
+
+    ScreenshotRegion region = { 0, 0, width, 1, scaleFactorY, top, left };
+    return RosalinaMenu_WriteScreenshotImage(file, &region, 1, width, 240 * scaleFactorY);
+}
+
+// 上の画面の下に下の画面を置いて、1 枚の画像にする（400x480。800px モードのときは下の画面を 2 倍にして 800x960）
+static Result RosalinaMenu_WriteCombinedScreenshot(IFile *file, u32 topWidth)
+{
+    u32 scale = topWidth > 400 ? 2 : 1;
+    u32 topHeight = 240 * scale;
+
+    ScreenshotRegion regions[2] = {
+        { 0, 0, topWidth, 1, scale, true, true },
+        { topHeight, (topWidth - 320 * scale) / 2, 320, scale, scale, false, true },
+    };
+    return RosalinaMenu_WriteScreenshotImage(file, regions, 2, topWidth, topHeight + 240 * scale);
+}
+
+// スクリーンショットの形（YOTADATA_SECTION_SCREENSHOT_LAYOUT）
+#define SCREENSHOT_LAYOUT_SEPARATE  0
+#define SCREENSHOT_LAYOUT_COMBINED  1
+
+static u32 screenshotLayout = SCREENSHOT_LAYOUT_SEPARATE;
+static bool screenshotLayoutLoaded = false;
+
+void RosalinaMenu_UpdateScreenshotLayoutEntry(void)
+{
+    if (!screenshotLayoutLoaded)
+    {
+        u32 layout = SCREENSHOT_LAYOUT_SEPARATE;
+        if (YotaData_Read(YOTADATA_SECTION_SCREENSHOT_LAYOUT, &layout, sizeof(layout)) == sizeof(layout)
+            && layout <= SCREENSHOT_LAYOUT_COMBINED)
+            screenshotLayout = layout;
+        screenshotLayoutLoaded = true;
+    }
+
+    for (MenuItem *item = rosalinaMenu.items; item->action_type != MENU_END; ++item)
+    {
+        if (item->action_type == METHOD && item->method == RosalinaMenu_ToggleScreenshotLayout)
+        {
+            item->title = screenshotLayout == SCREENSHOT_LAYOUT_COMBINED ?
+                "Screenshot layout: [Combined]" : "Screenshot layout: [Separate]";
+            break;
+        }
+    }
+}
+
+void RosalinaMenu_ToggleScreenshotLayout(void)
+{
+    RosalinaMenu_UpdateScreenshotLayoutEntry(); // まだ読んでいなければ読む
+    screenshotLayout = screenshotLayout == SCREENSHOT_LAYOUT_COMBINED ? SCREENSHOT_LAYOUT_SEPARATE : SCREENSHOT_LAYOUT_COMBINED;
+    YotaData_Write(YOTADATA_SECTION_SCREENSHOT_LAYOUT, &screenshotLayout, sizeof(screenshotLayout));
+    RosalinaMenu_UpdateScreenshotLayoutEntry();
 }
 
 void RosalinaMenu_ReturnToHomeMenu(void)
@@ -392,19 +569,31 @@ void RosalinaMenu_TakeScreenshot(void)
 
     dateTimeToString(dateTimeStr, osGetTime(), true);
 
-    sprintf(filename, "/luma/screenshots/%s_top.bmp", dateTimeStr);
+    RosalinaMenu_UpdateScreenshotLayoutEntry(); // まだ読んでいなければ読む
+
+    if (screenshotLayout == SCREENSHOT_LAYOUT_COMBINED)
+    {
+        // 上下を 1 枚に（3D のときは左目の画像だけ）
+        sprintf(filename, "/luma/screenshots/%s_combined.jpg", dateTimeStr);
+        TRY(IFile_Open(&file, archiveId, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, filename), FS_OPEN_CREATE | FS_OPEN_WRITE));
+        TRY(RosalinaMenu_WriteCombinedScreenshot(&file, topWidth));
+        TRY(IFile_Close(&file));
+        goto end;
+    }
+
+    sprintf(filename, "/luma/screenshots/%s_top.jpg", dateTimeStr);
     TRY(IFile_Open(&file, archiveId, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, filename), FS_OPEN_CREATE | FS_OPEN_WRITE));
     TRY(RosalinaMenu_WriteScreenshot(&file, topWidth, true, true));
     TRY(IFile_Close(&file));
 
-    sprintf(filename, "/luma/screenshots/%s_bot.bmp", dateTimeStr);
+    sprintf(filename, "/luma/screenshots/%s_bot.jpg", dateTimeStr);
     TRY(IFile_Open(&file, archiveId, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, filename), FS_OPEN_CREATE | FS_OPEN_WRITE));
     TRY(RosalinaMenu_WriteScreenshot(&file, bottomWidth, false, true));
     TRY(IFile_Close(&file));
 
     if(is3d && (Draw_GetCurrentFramebufferAddress(true, true) != Draw_GetCurrentFramebufferAddress(true, false)))
     {
-        sprintf(filename, "/luma/screenshots/%s_top_right.bmp", dateTimeStr);
+        sprintf(filename, "/luma/screenshots/%s_top_right.jpg", dateTimeStr);
         TRY(IFile_Open(&file, archiveId, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, filename), FS_OPEN_CREATE | FS_OPEN_WRITE));
         TRY(RosalinaMenu_WriteScreenshot(&file, topWidth, true, false));
         TRY(IFile_Close(&file));
@@ -435,7 +624,7 @@ end:
             u32 t2 = (u32)(1000 * timeSpentWritingScreenshot / SYSCLOCK_ARM11);
             u32 posY = 30;
             posY = Draw_DrawString(10, posY, COLOR_WHITE, "Operation succeeded.\n\n");
-            posY = Draw_DrawFormattedString(10, posY, COLOR_WHITE, "Time spent converting:    %5lums\n", t1);
+            posY = Draw_DrawFormattedString(10, posY, COLOR_WHITE, "Time spent encoding:      %5lums\n", t1);
             posY = Draw_DrawFormattedString(10, posY, COLOR_WHITE, "Time spent writing files: %5lums\n", t2);
         }
 
