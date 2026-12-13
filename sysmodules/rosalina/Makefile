@@ -152,6 +152,7 @@ $(OUTPUT).elf	:	$(OFILES)
 	@$(NM) -CSn $@ > $(notdir $*.lst)
 
 draw.o: CFLAGS += -O3
+tinyjpeg.o: CFLAGS += -O2
 
 $(OFILES_SRC)	: $(HFILES_BIN)
 

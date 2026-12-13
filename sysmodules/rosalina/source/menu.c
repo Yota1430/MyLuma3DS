@@ -387,6 +387,7 @@ void menuThreadMain(void)
             menuEnter();
             if(isN3DS) N3DSMenu_UpdateStatus();
             PluginLoader__UpdateMenu();
+            RosalinaMenu_UpdateScreenshotLayoutEntry();
             menuShow(&rosalinaMenu);
             menuLeave();
         }

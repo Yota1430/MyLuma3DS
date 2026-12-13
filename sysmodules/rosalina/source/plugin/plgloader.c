@@ -88,7 +88,15 @@ void        PluginLoader__UpdateMenu(void)
         "Plugin Loader: [Enabled]"
     };
 
-    rosalinaMenu.items[3].title = status[PluginLoaderCtx.isEnabled];
+    // Look for the entry: its place in the menu changes when entries are added
+    for (MenuItem *item = rosalinaMenu.items; item->action_type != MENU_END; ++item)
+    {
+        if (item->action_type == METHOD && item->method == PluginLoader__MenuCallback)
+        {
+            item->title = status[PluginLoaderCtx.isEnabled];
+            break;
+        }
+    }
 }
 
 static ControlApplicationMemoryModeOverrideConfig g_memorymodeoverridebackup = { 0 };
