@@ -9,6 +9,7 @@
 #include "memory.h"
 #include "sleep.h"
 #include "task_runner.h"
+#include "fork_revision.h"
 
 #define PLGLDR_VERSION (SYSTEM_VERSION(1, 0, 3))
 
@@ -87,7 +88,15 @@ void        PluginLoader__UpdateMenu(void)
         "Plugin Loader: [Enabled]"
     };
 
-    rosalinaMenu.items[3].title = status[PluginLoaderCtx.isEnabled];
+    // Look for the entry: its place in the menu changes when entries are added
+    for (MenuItem *item = rosalinaMenu.items; item->action_type != MENU_END; ++item)
+    {
+        if (item->action_type == METHOD && item->method == PluginLoader__MenuCallback)
+        {
+            item->title = status[PluginLoaderCtx.isEnabled];
+            break;
+        }
+    }
 }
 
 static ControlApplicationMemoryModeOverrideConfig g_memorymodeoverridebackup = { 0 };
@@ -527,6 +536,25 @@ void     PluginLoader__HandleCommands(void *_ctx)
             break;
         }
 
+        case 0x804: // Get the exact build of this fork ("git describe", e.g. "v13.5-yota1")
+        {
+            if (cmdbuf[0] != IPC_MakeHeader(0x804, 1, 2) || cmdbuf[1] != PLGLDR_EXT_MAGIC)
+            {
+                error(cmdbuf, 0xD900182F);
+                break;
+            }
+
+            char *out = (char *)cmdbuf[3];
+            strncpy(out, forkRevision, 63);
+            out[63] = 0;
+
+            cmdbuf[0] = IPC_MakeHeader(0x804, 1, 2);
+            cmdbuf[1] = 0;
+            cmdbuf[2] = IPC_Desc_Buffer(64, IPC_BUFFER_RW);
+            cmdbuf[3] = (u32)out;
+            break;
+        }
+
         default: // Unknown command
         {
             error(cmdbuf, 0xD900182F);
@@ -613,6 +641,8 @@ static void WaitForProcessTerminated(void *arg)
     ctx->pluginMemoryStrategy = PLG_STRATEGY_SWAP;
     ctx->eventsSelfManaged = false;
     ctx->isMemPrivate = false;
+    ctx->isLegacyPlugin = false;
+    ctx->isLegacyRawPlugin = false;
     g_blockMenuOpen = 0;
     MemoryBlock__ResetSwapSettings();
 }
@@ -632,6 +662,7 @@ void    PluginLoader__HandleKernelEvent(u32 notifId)
     if (event == PLG_CFG_EXIT_EVENT)
     {
         PluginWatchdog__Reset();
+        PluginLoader__CrashGuardOnExit();
         PLG__SetConfigMemoryStatus(PLG_CFG_EXITING);
         if (!ctx->pluginIsSwapped)
         {

@@ -113,6 +113,30 @@ Result  ControlProcess(Handle processHandle, ProcessOp op, u32 varg2, u32 varg3)
 
         case PROCESSOP_SIGNAL_ON_EXIT:
         {
+            // Fork extension: before December 2018 this op was
+            //   GET_ON_EXIT_EVENT(CUR_PROCESS_HANDLE, (Handle *)&onExitEvent, (Handle *)&resumeExitEvent)
+            // still called by old CTRPluginFramework 0.5.1 plugins on themselves. Without the two events,
+            // their thread waiting on them spins forever. They are never signaled: the plugin loader
+            // handles the exit (the process ends with its threads).
+            if (process == currentCoreContext->objectContext.currentProcess && varg2 != 0 && varg3 != 0)
+            {
+                Handle  onExit = 0, resume = 0;
+
+                res = CreateEvent(&onExit, RESET_ONESHOT);
+                if (res >= 0)
+                {
+                    res = CreateEvent(&resume, RESET_ONESHOT);
+                    if (res < 0)
+                        CloseHandle(onExit);
+                }
+                if (res >= 0)
+                {
+                    *(Handle *)varg2 = onExit;
+                    *(Handle *)varg3 = resume;
+                }
+                break;
+            }
+
             *KPROCESS_GET_PTR(process, customFlags) |= SignalOnExit;
             break;
         }

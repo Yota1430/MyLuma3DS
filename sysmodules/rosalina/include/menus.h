@@ -33,6 +33,8 @@
 extern Menu rosalinaMenu;
 
 void RosalinaMenu_TakeScreenshot(void);
+void RosalinaMenu_ToggleScreenshotLayout(void);
+void RosalinaMenu_UpdateScreenshotLayoutEntry(void); ///< Reads the setting the first time (YotaLuma3DS_Data.bin)
 void RosalinaMenu_ShowCredits(void);
 void RosalinaMenu_ProcessList(void);
 void RosalinaMenu_SaveSettings(void);
