@@ -1282,4 +1282,3 @@ int tje_encode_with_state(void* work,
 #ifdef __cplusplus
 }  // extern C
 #endif
-
