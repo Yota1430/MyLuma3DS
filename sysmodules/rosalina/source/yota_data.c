@@ -1,11 +1,9 @@
-// /luma/YotaLuma3DS_Data.bin: settings / records of this fork (see yota_data.h)
-
 #include <3ds.h>
 #include <string.h>
 #include "ifile.h"
 #include "yota_data.h"
 
-#define YOTADATA_MAGIC          (0x31444C59) /* "YLD1" */
+#define YOTADATA_MAGIC          (0x31444C59)
 #define YOTADATA_VERSION        (1)
 #define YOTADATA_MAX_SECTIONS   (64)
 #define YOTADATA_TEMP_PATH      "/luma/YotaLuma3DS_Data.tmp"
@@ -26,7 +24,7 @@ typedef struct
 
 static u8 CTR_ALIGN(8)  g_buf[YOTADATA_MAX_SIZE];
 static u32              g_size;
-static LightLock        g_lock = 1; // Same as LightLock_Init
+static LightLock        g_lock = 1;
 
 static inline u32   Align4(u32 x)
 {
@@ -46,7 +44,6 @@ static void     MakeEmpty(void)
     g_size = sizeof(YotaDataHeader);
 }
 
-// The header is right and every section is inside the file
 static bool     IsValid(void)
 {
     YotaDataHeader *header = Header();
@@ -68,7 +65,6 @@ static bool     IsValid(void)
     return true;
 }
 
-// Read the file every time: something else (a plugin...) may have changed it
 static void     Load(void)
 {
     IFile   file;
@@ -76,7 +72,6 @@ static void     Load(void)
 
     g_size = 0;
 
-    // A power cut between deleting the file and renaming the new one (Save) leaves only the temporary file
     static const char *paths[] = { YOTADATA_PATH, YOTADATA_TEMP_PATH };
 
     for (u32 i = 0; i < 2 && g_size == 0; ++i)
@@ -93,10 +88,9 @@ static void     Load(void)
     }
 
     if (!IsValid())
-        MakeEmpty(); // No file yet, or a broken one
+        MakeEmpty();
 }
 
-// Write to a temporary file first, then replace the real one (a power cut can't leave half a file)
 static Result   Save(void)
 {
     IFile       file;
@@ -127,7 +121,6 @@ static Result   Save(void)
     return res;
 }
 
-// Offset of the section in g_buf, 0 if there is none
 static u32      Find(u32 type)
 {
     u32 offset = sizeof(YotaDataHeader);
@@ -171,7 +164,6 @@ Result  YotaData_Write(u32 type, const void *data, u32 size)
     LightLock_Lock(&g_lock);
     Load();
 
-    // Remove the old one
     u32 offset = Find(type);
     if (offset != 0)
     {
@@ -183,7 +175,6 @@ Result  YotaData_Write(u32 type, const void *data, u32 size)
         Header()->sectionCount--;
     }
 
-    // Add the new one at the end
     if (size != 0)
     {
         if (data == NULL || g_size + sizeof(YotaDataSectionHeader) + Align4(size) > sizeof(g_buf)

@@ -44,6 +44,10 @@
 #include "luma_config.h"
 #include "tiny_jpeg.h"
 #include "yota_data.h"
+#include "lang.h"
+#include "menus/language_menu.h"
+#include "menus/close_game.h"
+#include "pmdbgext.h"
 
 Menu rosalinaMenu = {
     "Rosalina menu",
@@ -53,11 +57,13 @@ Menu rosalinaMenu = {
         { "Screen filters...", MENU, .menu = &screenFiltersMenu },
         { "Cheats...", METHOD, .method = &RosalinaMenu_Cheats },
         { "", METHOD, .method = PluginLoader__MenuCallback},
+        { "", METHOD, .method = PluginGuard__MenuCallback},
         { "New 3DS menu...", MENU, .menu = &N3DSMenu, .visibility = &menuCheckN3ds },
         { "Process list", METHOD, .method = &RosalinaMenu_ProcessList },
         { "Debugger options...", MENU, .menu = &debuggerMenu },
         { "System configuration...", MENU, .menu = &sysconfigMenu },
         { "Miscellaneous options...", MENU, .menu = &miscellaneousMenu },
+        { langMenuEntry, MENU, .menu = &languageMenu },
         { "Save settings", METHOD, .method = &RosalinaMenu_SaveSettings },
         { "Return To HOME Menu", METHOD, .method = &RosalinaMenu_ReturnToHomeMenu },
         { "Power off / reboot", METHOD, .method = &RosalinaMenu_PowerOffOrReboot },
@@ -152,7 +158,6 @@ void RosalinaMenu_ShowSystemInfo(void)
             posY = Draw_DrawFormattedString(10, posY, COLOR_WHITE, "Bottom screen type: %s\n\n", bottomScreenType);
         }
 
-        // Fork extension: the version of Luma3DS this fork is based on, and the exact build of the fork
         {
             s64 out;
             svcGetSystemInfo(&out, 0x10000, 0);
@@ -271,21 +276,17 @@ void RosalinaMenu_ShowCredits(void)
 static s64 timeSpentConvertingScreenshot = 0;
 static s64 timeSpentWritingScreenshot = 0;
 
-// スクリーンショットは JPEG で保存する（BMP だと 1 枚 288KB〜1.1MB になるため）。
-// JPEG は 8x8 のブロックごとに作るので、画面を 8 行ずつ BGR8 に変換して、tiny_jpeg に 1 画素ずつわたす。
-// 使うメモリは、tiny_jpeg の作業用（約 9KB）+ 8 行ぶん（800px のとき 19KB）+ 書き出し用（最大 16KB）。
-#define SCREENSHOT_JPEG_QUALITY     2       // 1〜3（3 がいちばんきれいで大きい）
+#define SCREENSHOT_JPEG_QUALITY     2
 #define SCREENSHOT_BAND_LINES       8
 #define SCREENSHOT_OUT_BUFFER_SIZE  0x4000
 #define SCREENSHOT_OUT_BUFFER_MIN   0x400
 
-// 画像の中の、1 つの画面を置く場所
 typedef struct ScreenshotRegion
 {
-    u32 y;              // 画像の最初の行
-    u32 x;              // 画像の最初の列
-    u32 fbWidth;        // 画面の横の画素数（400・800・320）
-    u32 scaleX;         // 画面の 1 画素を、画像の何画素にするか
+    u32 y;
+    u32 x;
+    u32 fbWidth;
+    u32 scaleX;
     u32 scaleY;
     bool top;
     bool left;
@@ -295,13 +296,13 @@ typedef struct ScreenshotJpegContext
 {
     IFile *file;
     Result res;
-    u8 *band;           // SCREENSHOT_BAND_LINES 行ぶんの BGR8（下の行が先。横は画面の画素数のまま）
-    u32 width;          // 画像の大きさ
+    u8 *band;
+    u32 width;
     u32 height;
-    ScreenshotRegion regions[2];    // 上から順に。下の画面は regions[1]（上下を 1 枚にするとき）
+    ScreenshotRegion regions[2];
     u32 regionCount;
-    s32 bandStart;      // band に入っている最初の行（上から数える）。-1 = まだ
-    u8 *out;            // 書き出し用
+    s32 bandStart;
+    u8 *out;
     u32 outSize;
     u32 outCount;
 } ScreenshotJpegContext;
@@ -337,8 +338,6 @@ static void RosalinaMenu_WriteScreenshotData(void *context, void *data, int size
     }
 }
 
-// tiny_jpeg から呼ばれる。src は ScreenshotJpegContext
-// 画面の境目（240・480 行）は 8 の倍数なので、8 行のまとまりが 2 つの画面にまたがることはない
 void tje_custom_pixel(const unsigned char *src, int x, int y, uint8_t *r, uint8_t *g, uint8_t *b)
 {
     ScreenshotJpegContext *ctx = (ScreenshotJpegContext *)src;
@@ -349,7 +348,6 @@ void tje_custom_pixel(const unsigned char *src, int x, int y, uint8_t *r, uint8_
 
     if (ctx->bandStart < 0 || y < ctx->bandStart || y >= ctx->bandStart + SCREENSHOT_BAND_LINES)
     {
-        // フレームバッファの行は下から数えるので、画面の上から n 行目は下から (高さ - 1 - n) 行目
         u32 start = (u32)y & ~(SCREENSHOT_BAND_LINES - 1);
         u32 regionHeight = 240 * region->scaleY;
         u32 firstFromBottom = regionHeight - SCREENSHOT_BAND_LINES - (start - region->y);
@@ -358,7 +356,6 @@ void tje_custom_pixel(const unsigned char *src, int x, int y, uint8_t *r, uint8_
         ctx->bandStart = (s32)start;
     }
 
-    // 画面の横に余った所（上下を 1 枚にしたときの、下の画面の左右）は黒
     if ((u32)x < region->x || (u32)x >= region->x + region->fbWidth * region->scaleX)
     {
         *r = *g = *b = 0;
@@ -373,7 +370,6 @@ void tje_custom_pixel(const unsigned char *src, int x, int y, uint8_t *r, uint8_
     *r = px[2];
 }
 
-// 1 つの画面だけのとき：regions[0] だけ。上下を 1 枚にするとき：regions[0] が上、regions[1] が下
 static Result RosalinaMenu_WriteScreenshotImage(IFile *file, const ScreenshotRegion *regions, u32 regionCount, u32 width, u32 height)
 {
     Result res = 0;
@@ -431,7 +427,6 @@ static Result RosalinaMenu_WriteScreenshotImage(IFile *file, const ScreenshotReg
     return res;
 }
 
-// 1 つの画面を 1 枚の画像にする
 static Result RosalinaMenu_WriteScreenshot(IFile *file, u32 width, bool top, bool left)
 {
     // When dealing with 800px mode (800x240 with half-width pixels), duplicate each line
@@ -442,7 +437,6 @@ static Result RosalinaMenu_WriteScreenshot(IFile *file, u32 width, bool top, boo
     return RosalinaMenu_WriteScreenshotImage(file, &region, 1, width, 240 * scaleFactorY);
 }
 
-// 上の画面の下に下の画面を置いて、1 枚の画像にする（400x480。800px モードのときは下の画面を 2 倍にして 800x960）
 static Result RosalinaMenu_WriteCombinedScreenshot(IFile *file, u32 topWidth)
 {
     u32 scale = topWidth > 400 ? 2 : 1;
@@ -455,7 +449,6 @@ static Result RosalinaMenu_WriteCombinedScreenshot(IFile *file, u32 topWidth)
     return RosalinaMenu_WriteScreenshotImage(file, regions, 2, topWidth, topHeight + 240 * scale);
 }
 
-// スクリーンショットの形（YOTADATA_SECTION_SCREENSHOT_LAYOUT）
 #define SCREENSHOT_LAYOUT_SEPARATE  0
 #define SCREENSHOT_LAYOUT_COMBINED  1
 
@@ -486,7 +479,7 @@ void RosalinaMenu_UpdateScreenshotLayoutEntry(void)
 
 void RosalinaMenu_ToggleScreenshotLayout(void)
 {
-    RosalinaMenu_UpdateScreenshotLayoutEntry(); // まだ読んでいなければ読む
+    RosalinaMenu_UpdateScreenshotLayoutEntry();
     screenshotLayout = screenshotLayout == SCREENSHOT_LAYOUT_COMBINED ? SCREENSHOT_LAYOUT_SEPARATE : SCREENSHOT_LAYOUT_COMBINED;
     YotaData_Write(YOTADATA_SECTION_SCREENSHOT_LAYOUT, &screenshotLayout, sizeof(screenshotLayout));
     RosalinaMenu_UpdateScreenshotLayoutEntry();
@@ -503,7 +496,7 @@ void RosalinaMenu_ReturnToHomeMenu(void)
     {
         Draw_Lock();
         Draw_DrawString(10, 10, COLOR_TITLE, "Return to HOME Menu");
-        Draw_DrawString(10, 30, COLOR_WHITE, "Press A to confirm.\nPress B to go back.");
+        Draw_DrawString(10, 30, COLOR_WHITE, "Press A to confirm.\nPress X to close a frozen game.\nPress B to go back.");
         Draw_FlushFramebuffer();
         Draw_Unlock();
 
@@ -515,10 +508,37 @@ void RosalinaMenu_ReturnToHomeMenu(void)
             menuRequestClose();
             return;
         }
+        else if(pressed & KEY_X)
+        {
+            if(CloseGame_Show())
+                return;
+            Draw_Lock();
+            Draw_ClearFramebuffer();
+            Draw_Unlock();
+        }
         else if(pressed & KEY_B)
             return;
     }
     while(!menuShouldExit);
+}
+
+static Result MakeScreenshotDirectory(FS_Archive archive, char *out)
+{
+    FS_ProgramInfo programInfo;
+    u32 pid, launchFlags;
+    Result res;
+
+    strcpy(out, "/luma/screenshots");
+    res = FSUSER_CreateDirectory(archive, fsMakePath(PATH_ASCII, out), 0);
+    if(R_FAILED(res) && (u32)res != 0xC82044BE)
+        return res;
+
+    if(R_FAILED(PMDBG_GetCurrentAppInfo(&programInfo, &pid, &launchFlags)))
+        return 0;
+
+    sprintf(out, "/luma/screenshots/%016llX", programInfo.programId);
+    res = FSUSER_CreateDirectory(archive, fsMakePath(PATH_ASCII, out), 0);
+    return (u32)res == 0xC82044BE ? 0 : res;
 }
 
 void RosalinaMenu_TakeScreenshot(void)
@@ -526,7 +546,8 @@ void RosalinaMenu_TakeScreenshot(void)
     IFile file = {0};
     Result res = 0;
 
-    char filename[64];
+    char directory[48];
+    char filename[100];
     char dateTimeStr[32];
 
     FS_Archive archive;
@@ -556,44 +577,39 @@ void RosalinaMenu_TakeScreenshot(void)
     res = FSUSER_OpenArchive(&archive, archiveId, fsMakePath(PATH_EMPTY, ""));
     if(R_SUCCEEDED(res))
     {
-        res = FSUSER_CreateDirectory(archive, fsMakePath(PATH_ASCII, "/luma/screenshots"), 0);
-        if((u32)res == 0xC82044BE) // directory already exists
-            res = 0;
+        res = MakeScreenshotDirectory(archive, directory);
         FSUSER_CloseArchive(archive);
     }
-    else
-    {
-        archive = 0;
+    archive = 0;
+    if(R_FAILED(res))
         goto end;
-    }
 
     dateTimeToString(dateTimeStr, osGetTime(), true);
 
-    RosalinaMenu_UpdateScreenshotLayoutEntry(); // まだ読んでいなければ読む
+    RosalinaMenu_UpdateScreenshotLayoutEntry();
 
     if (screenshotLayout == SCREENSHOT_LAYOUT_COMBINED)
     {
-        // 上下を 1 枚に（3D のときは左目の画像だけ）
-        sprintf(filename, "/luma/screenshots/%s_combined.jpg", dateTimeStr);
+        sprintf(filename, "%s/%s_combined.jpg", directory, dateTimeStr);
         TRY(IFile_Open(&file, archiveId, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, filename), FS_OPEN_CREATE | FS_OPEN_WRITE));
         TRY(RosalinaMenu_WriteCombinedScreenshot(&file, topWidth));
         TRY(IFile_Close(&file));
         goto end;
     }
 
-    sprintf(filename, "/luma/screenshots/%s_top.jpg", dateTimeStr);
+    sprintf(filename, "%s/%s_top.jpg", directory, dateTimeStr);
     TRY(IFile_Open(&file, archiveId, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, filename), FS_OPEN_CREATE | FS_OPEN_WRITE));
     TRY(RosalinaMenu_WriteScreenshot(&file, topWidth, true, true));
     TRY(IFile_Close(&file));
 
-    sprintf(filename, "/luma/screenshots/%s_bot.jpg", dateTimeStr);
+    sprintf(filename, "%s/%s_bot.jpg", directory, dateTimeStr);
     TRY(IFile_Open(&file, archiveId, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, filename), FS_OPEN_CREATE | FS_OPEN_WRITE));
     TRY(RosalinaMenu_WriteScreenshot(&file, bottomWidth, false, true));
     TRY(IFile_Close(&file));
 
     if(is3d && (Draw_GetCurrentFramebufferAddress(true, true) != Draw_GetCurrentFramebufferAddress(true, false)))
     {
-        sprintf(filename, "/luma/screenshots/%s_top_right.jpg", dateTimeStr);
+        sprintf(filename, "%s/%s_top_right.jpg", directory, dateTimeStr);
         TRY(IFile_Open(&file, archiveId, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, filename), FS_OPEN_CREATE | FS_OPEN_WRITE));
         TRY(RosalinaMenu_WriteScreenshot(&file, topWidth, true, false));
         TRY(IFile_Close(&file));

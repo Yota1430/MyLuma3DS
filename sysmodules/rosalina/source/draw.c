@@ -33,6 +33,7 @@
 #include "menu.h"
 #include "utils.h"
 #include "csvc.h"
+#include "lang.h"
 
 #define KERNPA2VA(a)            ((a) + (GET_VERSION_MINOR(osGetKernelVersion()) < 44 ? 0xD0000000 : 0xC0000000))
 
@@ -75,9 +76,31 @@ void Draw_DrawCharacter(u32 posX, u32 posY, u32 color, char character)
     }
 }
 
+static void Draw_DrawWideCharacter(u32 posX, u32 posY, u32 color, const u16 *glyph)
+{
+    u16 *const fb = (u16 *)FB_BOTTOM_VRAM_ADDR;
+
+    if(posX + 2 * SPACING_X > SCREEN_BOT_WIDTH)
+        return;
+    for(u32 y = 0; y < LANG_GLYPH_HEIGHT && posY + y < SCREEN_BOT_HEIGHT; y++)
+        for(u32 x = 0; x < 2 * SPACING_X; x++)
+            fb[(posX + x) * SCREEN_BOT_HEIGHT + SCREEN_BOT_HEIGHT - 1 - posY - y] = ((glyph[y] << x) & 0x8000) != 0 ? color : COLOR_BLACK;
+}
+
+void Draw_FillRect(u32 posX, u32 posY, u32 width, u32 height, u32 color)
+{
+    u16 *const fb = (u16 *)FB_BOTTOM_VRAM_ADDR;
+
+    for(u32 x = posX; x < posX + width && x < SCREEN_BOT_WIDTH; x++)
+        for(u32 y = posY; y < posY + height && y < SCREEN_BOT_HEIGHT; y++)
+            fb[x * SCREEN_BOT_HEIGHT + SCREEN_BOT_HEIGHT - 1 - y] = color;
+}
 
 u32 Draw_DrawString(u32 posX, u32 posY, u32 color, const char *string)
 {
+    const u16 *glyph;
+
+    string = T(string);
     for(u32 i = 0, line_i = 0; i < strlen(string); i++)
         switch(string[i])
         {
@@ -90,6 +113,21 @@ u32 Draw_DrawString(u32 posX, u32 posY, u32 color, const char *string)
                 line_i += 2;
                 break;
 
+            case 1 ... LANG_LEAD_COUNT:
+                glyph = Lang_GetGlyph(string + i);
+                if(glyph != NULL)
+                {
+                    if(line_i + 2 > ((SCREEN_BOT_WIDTH) - posX) / SPACING_X)
+                    {
+                        posY += SPACING_Y;
+                        line_i = 1;
+                    }
+                    Draw_DrawWideCharacter(posX + line_i * SPACING_X, posY, color, glyph);
+                    line_i += 2;
+                    i++;
+                    break;
+                }
+                __attribute__((fallthrough));
             default:
                 //Make sure we never get out of the screen
                 if(line_i >= ((SCREEN_BOT_WIDTH) - posX) / SPACING_X)
@@ -113,7 +151,7 @@ u32 Draw_DrawFormattedString(u32 posX, u32 posY, u32 color, const char *fmt, ...
     char buf[DRAW_MAX_FORMATTED_STRING_SIZE + 1];
     va_list args;
     va_start(args, fmt);
-    vsprintf(buf, fmt, args);
+    vsprintf(buf, T(fmt), args);
     va_end(args);
 
     return Draw_DrawString(posX, posY, color, buf);

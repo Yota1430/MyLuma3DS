@@ -25,6 +25,7 @@
 */
 
 #include "svc/TerminateProcess.h"
+#include "svc/ControlProcess.h"
 
 #define PLG_TERMINATE_SIGNAL_TIMEOUT 15000000000LL
 
@@ -56,6 +57,7 @@ Result TerminateProcessHook(Handle processHandle)
             {
                 *flags &= ~SignalOnExit;
                 PLG_SignalEventWithTimeout(PLG_CFG_EXIT_EVENT, PLG_TERMINATE_SIGNAL_TIMEOUT);
+                ControlProcess(processHandle, PROCESSOP_SCHEDULE_THREADS, 0, 0);
             }
         }
 

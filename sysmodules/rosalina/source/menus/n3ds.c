@@ -32,6 +32,7 @@
 #include "menu.h"
 #include "n3ds.h"
 #include "draw.h"
+#include "lang.h"
 
 static char clkRateBuf[128 + 1];
 
@@ -67,7 +68,7 @@ void N3DSMenu_UpdateStatus(void)
     svcGetSystemInfo(&L2CacheEnabled, 0x10001, 2);
 
     N3DSMenu.items[0].title = L2CacheEnabled ? "Disable L2 cache" : "Enable L2 cache";
-    sprintf(clkRateBuf, "Set clock rate to %luMHz", clkRate != 268 ? 268 : (u32)higherClkRate);
+    sprintf(clkRateBuf, T("Set clock rate to %luMHz"), clkRate != 268 ? 268 : (u32)higherClkRate);
 
     if (N3DSMenu_CheckNotN2dsXl())
     {

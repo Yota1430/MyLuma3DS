@@ -35,6 +35,7 @@
 #include "draw.h"
 #include "luma_config.h"
 #include "redshift/colorramp.h"
+#include "lang.h"
 
 ScreenFilter topScreenFilter;
 ScreenFilter bottomScreenFilter;
@@ -733,6 +734,7 @@ static void ScreenFiltersMenu_AdvancedConfigurationChangeValue(int pos, int mult
 static u32 ScreenFiltersMenu_AdvancedConfigurationDrawChannels(u32 posY, const char *label, const float *vals, bool selected, bool split, u32 channel)
 {
     char buf[64];
+    label = T(label);
 
     if (!split)
     {
@@ -773,7 +775,7 @@ static u32 ScreenFiltersMenu_AdvancedConfigurationHelper(const ScreenFilter *fil
     posY = ScreenFiltersMenu_AdvancedConfigurationDrawChannels(posY, "Contrast:", filter->contrast, pos == offset + SCREEN_FILTER_FIELD_CONTRAST, split, channel);
 
     Draw_DrawCharacter(10, posY, COLOR_TITLE, pos == offset + SCREEN_FILTER_FIELD_INVERT ? '>' : ' ');
-    posY = Draw_DrawFormattedString(30, posY, COLOR_WHITE, "Invert:      %13s    \n", filter->invert ? "true" : "false");
+    posY = Draw_DrawFormattedString(30, posY, COLOR_WHITE, "Invert:      %13s    \n", T(filter->invert ? "true" : "false"));
 
     return posY;
 }
@@ -802,8 +804,8 @@ void ScreenFiltersMenu_AdvancedConfiguration(void)
         posY = Draw_DrawString(10, posY, COLOR_WHITE, "Use left/right to increase/decrease the sel. value.\n");
         posY = Draw_DrawString(10, posY, COLOR_WHITE, "Hold R to change the value faster.\n");
         posY = Draw_DrawString(10, posY, COLOR_WHITE, "Press X to select R/G/B channel (when split).\n") + SPACING_Y;
-        posY = Draw_DrawFormattedString(10, posY, COLOR_WHITE, "Update both screens: %s (L to toggle)   \n", sync ? "yes" : "no");
-        posY = Draw_DrawFormattedString(10, posY, COLOR_WHITE, "Per-channel gamma/contrast: %s (Y to toggle)   \n", split ? "yes" : "no") + SPACING_Y;
+        posY = Draw_DrawFormattedString(10, posY, COLOR_WHITE, "Update both screens: %s (L to toggle)   \n", T(sync ? "yes" : "no"));
+        posY = Draw_DrawFormattedString(10, posY, COLOR_WHITE, "Per-channel gamma/contrast: %s (Y to toggle)   \n", T(split ? "yes" : "no")) + SPACING_Y;
 
         posY = Draw_DrawString(10, posY, COLOR_WHITE, "Top screen:\n");
         posY = ScreenFiltersMenu_AdvancedConfigurationHelper(&topScreenFilter, 0, pos, posY, split, channel) + SPACING_Y;

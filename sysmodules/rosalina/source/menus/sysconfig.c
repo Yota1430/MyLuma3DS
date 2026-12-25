@@ -33,6 +33,7 @@
 #include "utils.h"
 #include "ifile.h"
 #include "luminance.h"
+#include "lang.h"
 
 static Menu audioRoutingMenu = {
     "Audio routing menu",
@@ -102,7 +103,7 @@ static void SysConfigMenu_DrawOverrideStatus(u8 override)
     bool enabled = PctOverride_IsEnabled(override);
     Draw_DrawString(SYSCONFIG_COL(0), SYSCONFIG_ROW(2), COLOR_WHITE, "Override status:    ");
     Draw_DrawString(SYSCONFIG_COL(20), SYSCONFIG_ROW(2), enabled ? COLOR_GREEN : COLOR_RED, enabled ? "ENABLED " : "DISABLED");
-    Draw_DrawFormattedString(SYSCONFIG_COL(28), SYSCONFIG_ROW(2), COLOR_WHITE, "  (%s)    ", PctOverride_HasValue(override) ? "set" : "not set");
+    Draw_DrawFormattedString(SYSCONFIG_COL(28), SYSCONFIG_ROW(2), COLOR_WHITE, "  (%s)    ", T(PctOverride_HasValue(override) ? "set" : "not set"));
 }
 
 void SysConfigMenu_SetLedMasterBrightnessOverride(void)
@@ -362,9 +363,9 @@ static bool SysConfigMenu_ForceWifiConnection(u32 slot)
     char infoString[80] = {0};
     u32 infoStringColor = forcedConnection ? COLOR_GREEN : COLOR_RED;
     if(forcedConnection)
-        sprintf(infoString, "Succesfully forced a connection to: %s", ssid);
+        sprintf(infoString, T("Succesfully forced a connection to: %s"), ssid);
     else
-       sprintf(infoString, "Failed to connect to slot %d", (int)slot + 1);
+       sprintf(infoString, T("Failed to connect to slot %d"), (int)slot + 1);
 
     Draw_Lock();
     Draw_ClearFramebuffer();
@@ -448,7 +449,7 @@ void SysConfigMenu_ControlWifi(void)
         if (R_SUCCEEDED(ACI_LoadNetworkSetting(i)))
             ACI_GetNetworkWirelessEssidSecuritySsid(ssids[i]);
         else
-            strcpy(ssids[i], "(not configured)");
+            strcpy(ssids[i], T("(not configured)"));
     }
     if (R_SUCCEEDED(resInit))
         acExit();
@@ -737,7 +738,7 @@ void SysConfigMenu_AdjustVolume(void)
         else if (balancePct > 0)
             sprintf(balanceStr, "R %d%%", balancePct);
         else
-            strcpy(balanceStr, "centered");
+            strcpy(balanceStr, T("centered"));
 
         Draw_Lock();
         Draw_DrawString(10, 10, COLOR_TITLE, "System configuration menu");

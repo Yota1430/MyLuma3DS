@@ -1,13 +1,3 @@
-/*
- * 改造版 Luma3DS の rosalina で変えたところ（元: https://github.com/serge-rgb/TinyJPEG の tiny_jpeg.h、パブリックドメイン。
- * Yota Plugin（CTRPluginFramework）の Library/include/CTRPluginFrameworkImpl/System/tiny_jpeg.h とほぼ同じ）
- *  - スタックを使わないように、大きい作業用の配列（ハフマンの表・量子化の表・8x8 のブロック）を TJEState に移した
- *  - rosalina には malloc がないので、TJEState のメモリは呼ぶ側が渡す（tje_state_size・tje_encode_with_state）。
- *    ファイルに書く関数（tje_encode_to_file*）と、malloc する tje_encode_with_func は消した
- *  - TJE_CUSTOM_PIXEL を定義すると、src_data を配列として読まず、tje_custom_pixel(src_data, x, y, &r, &g, &b) で 1 画素ずつもらう
- *    （画面のフレームバッファの写しから、RGB の画像を作らずに直接 JPEG にするため）
- *  - 3DS では tje_log を何もしないものにする
- */
 /**
  * tiny_jpeg.h
  *
@@ -98,9 +88,9 @@ extern "C"
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"  // We use {0}, which will zero-out the struct.
 #pragma GCC diagnostic ignored "-Wmissing-braces"
 #pragma GCC diagnostic ignored "-Wpadded"
-#pragma GCC diagnostic ignored "-Wunused-parameter"     // rosalina: NDEBUG で assert を消すと count を使わなくなる
-#pragma GCC diagnostic ignored "-Wimplicit-fallthrough" // rosalina: quality 2 は 1 の処理に続ける（元のまま）
-#pragma GCC diagnostic ignored "-Wunused-but-set-variable" // rosalina: NDEBUG で assert を消すと src_index を使わなくなる
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#pragma GCC diagnostic ignored "-Wimplicit-fallthrough"
+#pragma GCC diagnostic ignored "-Wunused-but-set-variable"
 #endif
 
 // ============================================================
@@ -124,8 +114,6 @@ extern "C"
 //  RETURN:
 //      0 on error. 1 on success.
 
-// （rosalina では消した）
-
 // - tje_encode_to_file_at_quality -
 //
 // Usage:
@@ -143,8 +131,6 @@ extern "C"
 //  RETURN:
 //      0 on error. 1 on success.
 
-// （rosalina では消した）
-
 // - tje_encode_with_func -
 //
 // Usage
@@ -154,10 +140,6 @@ extern "C"
 //  to free the data.
 
 typedef void tje_write_func(void* context, void* data, int size);
-
-// - tje_encode_with_state -
-//
-//  元の tje_encode_with_func と同じだが、作業用のメモリ（tje_state_size() バイト、4 バイト境界）を work に渡す。
 
 unsigned int tje_state_size(void);
 
@@ -259,7 +241,6 @@ typedef struct
     size_t          output_buffer_count;
     uint8_t         output_buffer[TJEI_BUFFER_SIZE];
 
-    // 作業用（スタックに置かない）
     uint8_t         tmp_huffsize[4][257];
     uint16_t        tmp_huffcode[4][256];
     float           pqt_chroma[64];

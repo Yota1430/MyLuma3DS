@@ -26,6 +26,7 @@
 
 #include "utils.h"
 #include "csvc.h"
+#include "lang.h"
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
@@ -176,6 +177,11 @@ int calendarTimeToString(char *out, const CalendarTime *t)
     };
 
     s32 yyyy = CLAMP(t->year, 0, 9999);
+    if (Lang_Get() == LANGUAGE_JAPANESE)
+        return sprintf(
+            out, "%04ld/%02d/%02d(%s) %02d:%02d",
+            yyyy, t->month, t->day, T(shortWeekdayStrs[t->weekday]), t->hour, t->minute
+        );
     return sprintf(
         out, "%s, %02d %s %04ld %02d:%02d",
         shortWeekdayStrs[t->weekday], t->day, shortMonthStrs[t->month - 1], yyyy, t->hour, t->minute

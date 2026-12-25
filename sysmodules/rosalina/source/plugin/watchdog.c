@@ -1,12 +1,3 @@
-// Plugin freeze watchdog (extension of this Luma3DS fork)
-//
-// A plugin that wants it sends heartbeats with the PLGLDR command 0x802.
-// If they stop while the game is running normally, the plugin (or the game)
-// is probably frozen: we look at its threads from the outside, save a report
-// for the plugin to read on its next start, and let the user reboot.
-//
-// Official Luma3DS doesn't have this: plugins must work without it.
-
 #include <3ds.h>
 #include <string.h>
 #include <stdio.h>
@@ -14,23 +5,24 @@
 #include "menu.h"
 #include "draw.h"
 #include "ifile.h"
+#include "lang.h"
 
 #define WATCHDOG_MIN_TIMEOUT_SEC    5
 #define WATCHDOG_MAX_TIMEOUT_SEC    600
-#define WATCHDOG_TICK_GAP_MS        1000        // Bigger gap between two ticks: Rosalina was busy (menu, sleep...)
+#define WATCHDOG_TICK_GAP_MS        1000
 #define WATCHDOG_MAX_THREADS        32
 
-#define PLUGIN_REGION_START         0x07000000  // Where the plugin is mapped in the game
+#define PLUGIN_REGION_START         0x07000000
 #define PLUGIN_REGION_END           0x08000000
 
 static const char  *g_reportPath = "/luma/plugins/freeze_report.txt";
 
-static vu32 g_timeoutMs;        ///< 0: watchdog disabled
+static vu32 g_timeoutMs;
 static vu32 g_lastBeatMs;
-static vu32 g_beatCount;        ///< Incremented by each heartbeat
+static vu32 g_beatCount;
 static u32  g_lastTickMs;
 static u32  g_lastStatus;
-static bool g_reported;         ///< A report was made, wait for a new heartbeat before the next one
+static bool g_reported;
 static u32  g_reportedBeat;
 
 typedef struct
@@ -45,7 +37,7 @@ typedef struct
 #define WATCHDOG_NOTE_SIZE          1024
 
 static FrozenThread g_threads[WATCHDOG_MAX_THREADS];
-static char         g_note[WATCHDOG_NOTE_SIZE];     ///< Set by the plugin, written as "note=..." (one line)
+static char         g_note[WATCHDOG_NOTE_SIZE];
 static char         g_report[256 + WATCHDOG_NOTE_SIZE + 96 * WATCHDOG_MAX_THREADS];
 
 static inline u32   NowMs(void)
@@ -86,7 +78,6 @@ Result  PluginWatchdog__SetNote(const char *text, u32 size)
     if (size > WATCHDOG_NOTE_SIZE - 1)
         size = WATCHDOG_NOTE_SIZE - 1;
 
-    // Keep it on one line (the plugin reads the report line by line)
     for (; len < size && text[len] != 0; ++len)
         g_note[len] = (text[len] == '\r' || text[len] == '\n') ? ' ' : text[len];
     g_note[len] = 0;
@@ -100,7 +91,6 @@ void    PluginWatchdog__Reset(void)
     g_note[0] = 0;
 }
 
-// Attach as a debugger for a moment to read the registers of every thread
 static u32  ReadThreads(Handle process)
 {
     Handle  debug = 0;
@@ -108,7 +98,7 @@ static u32  ReadThreads(Handle process)
     u32     count = 0;
 
     if (R_FAILED(svcGetProcessId(&pid, process)) || R_FAILED(svcDebugActiveProcess(&debug, pid)))
-        return 0; // Another debugger (GDB) may already be attached
+        return 0;
 
     while (svcWaitSynchronization(debug, 100 * 1000 * 1000LL) == 0)
     {
@@ -137,7 +127,7 @@ static u32  ReadThreads(Handle process)
             svcContinueDebugEvent(debug, 0);
     }
 
-    svcCloseHandle(debug); // Detach: the game goes on as before
+    svcCloseHandle(debug);
     return count;
 }
 
@@ -163,7 +153,6 @@ static void WriteReport(PluginLoaderContext *ctx, u32 seconds)
         n += snprintf(buf + n, size - n, "threads=unavailable\r\n");
     else
     {
-        // The most interesting thread: the first one stopped in the plugin, else the main thread
         FrozenThread *summary = &g_threads[0];
 
         for (u32 i = 0; i < count; ++i)
@@ -214,7 +203,7 @@ static void ShowFreezeScreen(u32 seconds)
     {
         Draw_Lock();
         Draw_DrawString(10, 10, COLOR_TITLE, "Plugin watchdog");
-        sprintf(line, "The plugin has not responded for %lu s.", seconds);
+        sprintf(line, T("The plugin has not responded for %lu s."), seconds);
         Draw_DrawString(10, 30, COLOR_WHITE, line);
         Draw_DrawString(10, 40, COLOR_WHITE, "The game seems to be frozen.");
         Draw_DrawString(10, 60, COLOR_WHITE, "A report was saved. The plugin will\nask you to send it on the next start.");
@@ -242,7 +231,6 @@ static void ShowFreezeScreen(u32 seconds)
     menuLeave();
 }
 
-// Called by the menu thread about every 50 ms
 void    PluginWatchdog__Tick(void)
 {
     PluginLoaderContext *ctx = &PluginLoaderCtx;
@@ -256,8 +244,6 @@ void    PluginWatchdog__Tick(void)
     if (timeout == 0 || ctx->target == 0)
         return;
 
-    // Only count while the game runs normally: not in the HOME menu, not
-    // while a Rosalina screen pauses everything, not right after one of those
     if (wasBusy || status != PLG_CFG_RUNNING || status != g_lastStatus || menuIsActive()
         || ctx->pluginIsSwapped || ctx->pluginIsHome)
     {
@@ -269,8 +255,8 @@ void    PluginWatchdog__Tick(void)
     if (g_reported)
     {
         if (g_beatCount == g_reportedBeat)
-            return; // Still frozen, already reported
-        g_reported = false; // It came back
+            return;
+        g_reported = false;
     }
 
     if (now - g_lastBeatMs < timeout)

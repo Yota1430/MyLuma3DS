@@ -88,7 +88,6 @@ void        PluginLoader__UpdateMenu(void)
         "Plugin Loader: [Enabled]"
     };
 
-    // Look for the entry: its place in the menu changes when entries are added
     for (MenuItem *item = rosalinaMenu.items; item->action_type != MENU_END; ++item)
     {
         if (item->action_type == METHOD && item->method == PluginLoader__MenuCallback)
@@ -160,7 +159,7 @@ void     PluginLoader__HandleCommands(void *_ctx)
             }
 
             ctx->plgEvent = PLG_OK;
-            PluginWatchdog__Reset(); // A new game: wait for its plugin to enable it again
+            PluginWatchdog__Reset();
             svcOpenProcess(&ctx->target, cmdbuf[1]);
 
             if (ctx->useUserLoadParameters && ctx->userLoadParameters.pluginMemoryStrategy == PLG_STRATEGY_MODE3)
@@ -180,6 +179,7 @@ void     PluginLoader__HandleCommands(void *_ctx)
                     REG32(0x10202204) = 0;
                 }
                 PLG__SetConfigMemoryStatus(PLG_CFG_RUNNING);
+                PluginGuard__Start();
             }
             else
             {
@@ -399,6 +399,11 @@ void     PluginLoader__HandleCommands(void *_ctx)
                 break;
             }
 
+            if (PluginGuard__IsRefused((const char *)cmdbuf[6])) {
+                cmdbuf[1] = MAKERESULT(RL_PERMANENT, RS_INVALIDARG, RM_LDR, RD_NOT_AUTHORIZED);
+                break;
+            }
+
             u32* remoteSavePhysAddr = (u32*)(cmdbuf[1] | (1 << 31));
             u32* remoteLoadPhysAddr = (u32*)(cmdbuf[2] | (1 << 31));
 
@@ -474,11 +479,7 @@ void     PluginLoader__HandleCommands(void *_ctx)
             break;
         }
 
-        // ---- Fork extensions (see PLGLDR_EXT_* in plgloader.h) ----
-        // Official Luma3DS answers these with "unknown command", so plugins
-        // can detect the fork and fall back to their normal behaviour.
-
-        case 0x800: // Get extension info
+        case 0x800:
         {
             if (cmdbuf[0] != IPC_MakeHeader(0x800, 1, 0) || cmdbuf[1] != PLGLDR_EXT_MAGIC)
             {
@@ -494,7 +495,7 @@ void     PluginLoader__HandleCommands(void *_ctx)
             break;
         }
 
-        case 0x801: // Set pending plugin update (src file replaces dst on next plugin load)
+        case 0x801:
         {
             if (cmdbuf[0] != IPC_MakeHeader(0x801, 1, 4) || cmdbuf[1] != PLGLDR_EXT_MAGIC)
             {
@@ -505,12 +506,13 @@ void     PluginLoader__HandleCommands(void *_ctx)
             const char *src = (const char *)cmdbuf[3];
             const char *dst = (const char *)cmdbuf[5];
 
-            cmdbuf[1] = PluginLoader__SetPendingUpdate(src, dst);
+            cmdbuf[1] = PluginGuard__IsRefused(dst) ? MAKERESULT(RL_PERMANENT, RS_INVALIDARG, RM_LDR, RD_NOT_AUTHORIZED)
+                                                    : PluginLoader__SetPendingUpdate(src, dst);
             cmdbuf[0] = IPC_MakeHeader(0x801, 1, 0);
             break;
         }
 
-        case 0x802: // Freeze watchdog heartbeat (timeout in seconds, 0 = disable)
+        case 0x802:
         {
             if (cmdbuf[0] != IPC_MakeHeader(0x802, 2, 0) || cmdbuf[1] != PLGLDR_EXT_MAGIC)
             {
@@ -523,7 +525,7 @@ void     PluginLoader__HandleCommands(void *_ctx)
             break;
         }
 
-        case 0x803: // Freeze watchdog note (text written in the report, e.g. the enabled codes)
+        case 0x803:
         {
             if (cmdbuf[0] != IPC_MakeHeader(0x803, 2, 2) || cmdbuf[1] != PLGLDR_EXT_MAGIC)
             {
@@ -536,7 +538,7 @@ void     PluginLoader__HandleCommands(void *_ctx)
             break;
         }
 
-        case 0x804: // Get the exact build of this fork ("git describe", e.g. "v13.5-yota1")
+        case 0x804:
         {
             if (cmdbuf[0] != IPC_MakeHeader(0x804, 1, 2) || cmdbuf[1] != PLGLDR_EXT_MAGIC)
             {
@@ -598,7 +600,16 @@ void    PLG__WaitForReply(void)
 {
     if (PluginLoaderCtx.eventsSelfManaged) return;
     __strex__(PluginLoaderCtx.plgReplyPA, PLG_WAIT);
-    svcArbitrateAddress(PluginLoaderCtx.arbiter, (u32)PluginLoaderCtx.plgReplyPA, ARBITRATION_WAIT_IF_LESS_THAN_TIMEOUT, PLG_OK, MemoryBlock__GetMappedPluginHeader()->waitForReplyTimeout);
+
+    Result  res;
+    u32     askCount;
+
+    do
+    {
+        askCount = PluginGuard__GetAskCount();
+        res = svcArbitrateAddress(PluginLoaderCtx.arbiter, (u32)PluginLoaderCtx.plgReplyPA, ARBITRATION_WAIT_IF_LESS_THAN_TIMEOUT, PLG_OK, MemoryBlock__GetMappedPluginHeader()->waitForReplyTimeout);
+    }
+    while (R_DESCRIPTION(res) == RD_TIMEOUT && (PluginGuard__IsAsking() || askCount != PluginGuard__GetAskCount()));
 }
 
 void     PLG__SetConfigMemoryStatus(u32 status)
@@ -622,7 +633,11 @@ static void WaitForProcessTerminated(void *arg)
     PluginLoaderContext *ctx = &PluginLoaderCtx;
 
     // Wait until all threads of the process have finished (svcWaitSynchronization == 0) or 2.5 seconds have passed.
-    for (u32 i = 0; svcWaitSynchronization(ctx->target, 0) != 0 && i < 50; i++) svcSleepThread(50000000); // 50ms
+    for (u32 i = 0; svcWaitSynchronization(ctx->target, 0) != 0 && i < 50; i++)
+    {
+        if (PluginGuard__IsAsking()) i = 0;
+        svcSleepThread(50000000); // 50ms
+    }
 
     // Unmap plugin's memory before closing the process
     if (!ctx->pluginIsSwapped) {
@@ -630,6 +645,7 @@ static void WaitForProcessTerminated(void *arg)
         MemoryBlock__Free();
     }
     // Terminate process
+    PluginGuard__Stop();
     svcCloseHandle(ctx->target);
     // Reset plugin loader state
     PLG__SetConfigMemoryStatus(PLG_CFG_NONE);

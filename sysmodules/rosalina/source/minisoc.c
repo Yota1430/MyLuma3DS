@@ -8,6 +8,7 @@
 
 #include "minisoc.h"
 #include <sys/socket.h>
+#include <fcntl.h>
 #include <3ds.h>
 #include <string.h>
 #include "utils.h"
@@ -18,6 +19,7 @@ static u32 socContextSize = 0x60000;
 static Handle miniSocHandle;
 static Handle miniSocMemHandle;
 static bool exclusiveStateEntered = false;
+static LightLock miniSocLock = 1;
 
 bool miniSocEnabled = false;
 
@@ -90,7 +92,7 @@ void miniSocUnlockState(bool force)
     }
 }
 
-Result miniSocInit(void)
+static Result miniSocInitLocked(void)
 {
     if(AtomicPostIncrement(&miniSocRefCount))
         return 0;
@@ -152,6 +154,14 @@ cleanup:
     return ret;
 }
 
+Result miniSocInit(void)
+{
+    LightLock_Lock(&miniSocLock);
+    Result ret = miniSocInitLocked();
+    LightLock_Unlock(&miniSocLock);
+    return ret;
+}
+
 Result miniSocExitDirect(void)
 {
     Result ret = 0;
@@ -178,10 +188,13 @@ Result miniSocExitDirect(void)
 
 Result miniSocExit(void)
 {
-    if(!miniSocEnabled || AtomicDecrement(&miniSocRefCount))
-        return 0;
+    Result ret = 0;
 
-    return miniSocExitDirect();
+    LightLock_Lock(&miniSocLock);
+    if(miniSocEnabled && AtomicDecrement(&miniSocRefCount) == 0)
+        ret = miniSocExitDirect();
+    LightLock_Unlock(&miniSocLock);
+    return ret;
 }
 
 int socSocket(int domain, int type, int protocol)
@@ -472,6 +485,27 @@ int socClose(int sockfd)
     return 0;
 }
 
+int socShutdown(int sockfd, int how)
+{
+    int ret = 0;
+    u32 *cmdbuf = getThreadCommandBuffer();
+
+    cmdbuf[0] = IPC_MakeHeader(0xC,2,2);
+    cmdbuf[1] = (u32)sockfd;
+    cmdbuf[2] = (u32)how;
+    cmdbuf[3] = IPC_Desc_CurProcessId();
+
+    ret = svcSendSyncRequest(miniSocHandle);
+    if(ret != 0)
+        return ret;
+
+    ret = (int)cmdbuf[1];
+    if(ret == 0)
+        ret = _net_convert_error(cmdbuf[2]);
+
+    return ret < 0 ? -1 : 0;
+}
+
 int socSetsockopt(int sockfd, int level, int optname, const void *optval, socklen_t optlen)
 {
     int ret = 0;
@@ -501,6 +535,72 @@ int socSetsockopt(int sockfd, int level, int optname, const void *optval, sockle
     }
 
     return ret;
+}
+
+int socSetNonBlocking(int sockfd)
+{
+    Result ret = 0;
+    u32 *cmdbuf = getThreadCommandBuffer();
+
+    cmdbuf[0] = IPC_MakeHeader(0x13,3,2);
+    cmdbuf[1] = (u32)sockfd;
+    cmdbuf[2] = F_SETFL;
+    cmdbuf[3] = 4;
+    cmdbuf[4] = IPC_Desc_CurProcessId();
+
+    ret = svcSendSyncRequest(miniSocHandle);
+    if(ret != 0)
+        return ret;
+
+    ret = (int)cmdbuf[1];
+    if(ret == 0)
+        ret = _net_convert_error(cmdbuf[2]);
+
+    return ret < 0 ? -1 : 0;
+}
+
+int socGetHostByName(const char *name, u8 *buffer, u32 size, u32 *address)
+{
+    int ret = 0;
+    u32 count;
+    u32 nameSize = strlen(name) + 1;
+    u32 *cmdbuf = getThreadCommandBuffer();
+    u32 *staticbufs = getThreadStaticBuffers();
+    u32 saved_threadstorage[2];
+
+    memset(buffer, 0, size);
+
+    cmdbuf[0] = IPC_MakeHeader(0xD,2,2);
+    cmdbuf[1] = nameSize;
+    cmdbuf[2] = size;
+    cmdbuf[3] = IPC_Desc_StaticBuffer(nameSize,3);
+    cmdbuf[4] = (u32)name;
+
+    saved_threadstorage[0] = staticbufs[0];
+    saved_threadstorage[1] = staticbufs[1];
+
+    staticbufs[0] = IPC_Desc_StaticBuffer(size,0);
+    staticbufs[1] = (u32)buffer;
+
+    ret = svcSendSyncRequest(miniSocHandle);
+
+    staticbufs[0] = saved_threadstorage[0];
+    staticbufs[1] = saved_threadstorage[1];
+
+    if(ret != 0)
+        return -1;
+
+    ret = (int)cmdbuf[1];
+    if(ret == 0)
+        ret = _net_convert_error(cmdbuf[2]);
+    if(ret < 0)
+        return -1;
+
+    memcpy(&count, buffer + 4, sizeof(count));
+    if(count == 0 || count > 16)
+        return -1;
+    memcpy(address, buffer + 0x1908, sizeof(*address));
+    return *address != 0 ? 0 : -1;
 }
 
 long socGethostid(void)
