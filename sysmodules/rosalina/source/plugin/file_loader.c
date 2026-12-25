@@ -9,6 +9,7 @@
 #include "menu.h"
 #include "draw.h"
 #include "yota_data.h"
+#include "lang.h"
 
 // Use a global to avoid stack overflow, those structs are quite heavy
 static FS_DirectoryEntry   g_entries[10];
@@ -16,8 +17,6 @@ static FS_DirectoryEntry   g_entries[10];
 static char        g_path[256];
 static const char *g_dirPath = "/luma/plugins/%016llX";
 static const char *g_defaultPath = "/luma/plugins/default.3gx";
-// Fork extension: the Yota Plugin build made for every game, loaded for any title that has no plugin of its own
-// (before default.3gx). The plugin keeps its per-title files in /YotaFiles/Nocheat/<title id>/
 static const char *g_anyTitleDir = "/YotaFiles/";
 static const char *g_anyTitlePath = "/YotaFiles/YotaPlugin-Nocheat.3gx";
 
@@ -40,25 +39,23 @@ static u32     strlen16(const u16 *str)
 #define PLUGIN_MENU_VISIBLE     13
 #define PLUGIN_MENU_NAME_CHARS  45
 #define PLUGIN_MENU_DETAIL_CHARS 50
-#define COLOR_PLUGIN_VERSION    RGB565(0x14, 0x28, 0x14) // gray
+#define COLOR_PLUGIN_VERSION    RGB565(0x14, 0x28, 0x14)
 
 #define RES_PLUGIN_NOT_FOUND        MAKERESULT(28, 4, 0, 1018)
 #define RES_PLUGIN_SELECT_CANCELLED MAKERESULT(RL_PERMANENT, RS_CANCELED, RM_LDR, RD_CANCEL_REQUESTED)
 
-// Names of the .3gx files found in the title's plugin folder (UTF-8)
 static char g_pluginNames[MAX_PLUGIN_FILES][PLUGIN_NAME_SIZE];
 
-// Infos read from each .3gx header, shown in the selection menu
 #define PLUGIN_TITLE_SIZE       40
 #define PLUGIN_AUTHOR_SIZE      24
 
 typedef struct
 {
-    char    title[PLUGIN_TITLE_SIZE];   ///< Empty if unreadable or not displayable
+    char    title[PLUGIN_TITLE_SIZE];
     char    author[PLUGIN_AUTHOR_SIZE];
-    u32     version;                    ///< SYSTEM_VERSION(major, minor, revision), 0 if none
-    bool    compatible;                 ///< The game is in its targets (or it has none)
-    bool    hasPrev;                    ///< <name>.3gx.prev exists (previous version, see ApplyPendingUpdate)
+    u32     version;
+    bool    compatible;
+    bool    hasPrev;
 }   PluginFileInfo;
 
 static PluginFileInfo   g_pluginInfos[MAX_PLUGIN_FILES];
@@ -81,23 +78,18 @@ static int  CompareNoCase(const char *a, const char *b)
     return (int)(u8)*a - (int)(u8)*b;
 }
 
-// ---------------------------------------------------------------------------
-//  Last selected plugin (per title): section LAST_SELECTED of /luma/YotaLuma3DS_Data.bin
-//  (it used to be /luma/plugins/<tid>/last_selected.txt: read once, then moved there)
-// ---------------------------------------------------------------------------
-#define LAST_SELECTED_MAX   24  // Titles remembered (the oldest one is forgotten)
+#define LAST_SELECTED_MAX   24
 
 typedef struct
 {
     u64     titleId;
-    char    name[PLUGIN_NAME_SIZE];     // File name of the .3gx (UTF-8)
+    char    name[PLUGIN_NAME_SIZE];
 }   LastSelected;
 
-static LastSelected g_lastSelected[LAST_SELECTED_MAX];  // Most recent first
+static LastSelected g_lastSelected[LAST_SELECTED_MAX];
 
 static const char  *g_legacyLastSelectedName = "last_selected.txt";
 
-// Old /luma/plugins/<tid>/last_selected.txt (dirPath with the trailing slash). Deleted once read
 static void     ReadLegacyLastSelected(const char *dirPath, char *out, u32 outSize)
 {
     char        path[256];
@@ -121,7 +113,6 @@ static void     ReadLegacyLastSelected(const char *dirPath, char *out, u32 outSi
         out[0] = 0;
     IFile_Close(&file);
 
-    // Stop at the first line break (the file may have been edited by hand)
     for (char *c = out; *c; ++c)
     {
         if (*c == '\r' || *c == '\n')
@@ -155,7 +146,6 @@ static void     WriteLastSelected(u64 tid, const char *name)
     u32 count = LoadLastSelected();
     u32 index = count;
 
-    // Its old place (or the last one, forgotten, when the list is full)
     for (u32 i = 0; i < count; ++i)
     {
         if (g_lastSelected[i].titleId == tid)
@@ -172,7 +162,6 @@ static void     WriteLastSelected(u64 tid, const char *name)
             index = LAST_SELECTED_MAX - 1;
     }
 
-    // Move it to the top
     memmove(&g_lastSelected[1], &g_lastSelected[0], index * sizeof(LastSelected));
     memset(&g_lastSelected[0], 0, sizeof(LastSelected));
     g_lastSelected[0].titleId = tid;
@@ -181,7 +170,6 @@ static void     WriteLastSelected(u64 tid, const char *name)
     YotaData_Write(YOTADATA_SECTION_LAST_SELECTED, g_lastSelected, count * sizeof(LastSelected));
 }
 
-// dirPath: "/luma/plugins/<tid>/" (with the trailing slash), only to read the old file
 static void     ReadLastSelected(u64 tid, const char *dirPath, char *out, u32 outSize)
 {
     u32 count = LoadLastSelected();
@@ -197,19 +185,12 @@ static void     ReadLastSelected(u64 tid, const char *dirPath, char *out, u32 ou
         }
     }
 
-    // Not there yet: take the old last_selected.txt, and move it into the data file
     ReadLegacyLastSelected(dirPath, out, outSize);
     if (out[0])
         WriteLastSelected(tid, out);
 }
 
-// ---------------------------------------------------------------------------
-//  Pending plugin update: /luma/plugins/pending_update.bin
-//  A plugin (e.g. its updater) downloads the new version next to itself
-//  (with an extension that isn't .3gx) and asks us to swap it in the next time
-//  a plugin is loaded, when nobody has the old file open anymore.
-// ---------------------------------------------------------------------------
-#define PENDING_UPDATE_MAGIC    (0x44505550) /* "PUPD" */
+#define PENDING_UPDATE_MAGIC    (0x44505550)
 
 typedef struct
 {
@@ -222,7 +203,6 @@ static const char  *g_pendingUpdatePath = "/luma/plugins/pending_update.bin";
 static PendingUpdate g_pendingUpdate;
 static char         g_pendingPrevPath[256 + 5];
 
-// The file replaced by a pending update is kept as <name>.3gx.prev (the 3gx menu can swap it back)
 static const char  *g_prevSuffix = ".prev";
 
 static bool     EndsWithNoCase(const char *str, const char *suffix)
@@ -232,15 +212,13 @@ static bool     EndsWithNoCase(const char *str, const char *suffix)
     return len >= slen && CompareNoCase(str + len - slen, suffix) == 0;
 }
 
-// Only allow files of the plugins folders, so a plugin can't use this to move system files around
 static bool     IsValidPluginFilePath(const char *path)
 {
     static const char *root = "/luma/plugins/";
     u32 len = strnlen(path, 256);
 
-    if (len == 0 || len >= 256 - 5) // keep room for ".prev"
+    if (len == 0 || len >= 256 - 5)
         return false;
-    // /YotaFiles/ itself only (the build for any title and its update), not its sub folders
     if (strncmp(path, root, strlen(root)) != 0
         && (strncmp(path, g_anyTitleDir, strlen(g_anyTitleDir)) != 0 || strchr(path + strlen(g_anyTitleDir), '/') != NULL))
         return false;
@@ -259,7 +237,6 @@ Result  PluginLoader__SetPendingUpdate(const char *src, const char *dst)
     if (src == NULL || dst == NULL || strnlen(src, 256) >= 256 || strnlen(dst, 256) >= 256)
         return MAKERESULT(RL_PERMANENT, RS_INVALIDARG, RM_LDR, RD_INVALID_COMBINATION);
 
-    // dst must be a plugin, src must not look like one (or the selection menu would list it)
     if (!IsValidPluginFilePath(src) || !IsValidPluginFilePath(dst)
         || !EndsWithNoCase(dst, ".3gx") || EndsWithNoCase(src, ".3gx") || strcmp(src, dst) == 0)
         return MAKERESULT(RL_PERMANENT, RS_INVALIDARG, RM_LDR, RD_INVALID_COMBINATION);
@@ -295,7 +272,7 @@ static void     ApplyPendingUpdate(void)
     bool            valid;
 
     if (R_FAILED(IFile_Open(&file, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, g_pendingUpdatePath), FS_OPEN_READ)))
-        return; // Nothing pending (the usual case)
+        return;
 
     memset(pending, 0, sizeof(PendingUpdate));
     valid = R_SUCCEEDED(IFile_Read(&file, &total, pending, sizeof(PendingUpdate))) && total == sizeof(PendingUpdate);
@@ -309,7 +286,6 @@ static void     ApplyPendingUpdate(void)
     if (R_FAILED(FSUSER_OpenArchive(&sdmc, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""))))
         return;
 
-    // The new file must exist
     if (valid && R_FAILED(FSUSER_OpenFile(&handle, sdmc, fsMakePath(PATH_ASCII, pending->src), FS_OPEN_READ, 0)))
         valid = false;
     if (handle)
@@ -326,9 +302,6 @@ static void     ApplyPendingUpdate(void)
         strcat(g_pendingPrevPath, g_prevSuffix);
         prevPath = fsMakePath(PATH_ASCII, g_pendingPrevPath);
 
-        // dst -> dst.prev (kept), src -> dst (roll back on failure).
-        // If a power cut stopped this between the two renames, dst is missing and dst.prev is the old file:
-        // keep it and only finish the second rename (the request is still there)
         hadOld = false;
         if (FileExists(pending->dst))
         {
@@ -340,14 +313,11 @@ static void     ApplyPendingUpdate(void)
             FSUSER_RenameFile(sdmc, prevPath, sdmc, dstPath);
     }
 
-    // Done (or impossible): remove the request, so it isn't retried on every boot
     FSUSER_DeleteFile(sdmc, fsMakePath(PATH_ASCII, g_pendingUpdatePath));
 
     FSUSER_CloseArchive(sdmc);
 }
 
-// The menu font only has ASCII: drop strings that can't be drawn properly
-// (the file name is shown instead), and trim spaces/line breaks around them
 static void     MakeDisplayable(char *str)
 {
     char *start = str, *end;
@@ -385,7 +355,6 @@ static bool     FileExists(const char *path)
 static char     g_prevPath[256 + 5];
 static char     g_swapPath[256 + 5];
 
-// path + ".prev" into g_prevPath (false if too long)
 static bool     MakePrevPath(const char *path)
 {
     if (strlen(path) + strlen(g_prevSuffix) >= sizeof(g_prevPath))
@@ -395,7 +364,6 @@ static bool     MakePrevPath(const char *path)
     return true;
 }
 
-// Swap <name>.3gx and <name>.3gx.prev (going back to the previous version, or forward again)
 static bool     SwapWithPrevious(const char *path)
 {
     FS_Archive  sdmc = 0;
@@ -413,7 +381,6 @@ static bool     SwapWithPrevious(const char *path)
     FS_Path prev = fsMakePath(PATH_ASCII, g_prevPath);
     FS_Path tmp = fsMakePath(PATH_ASCII, g_swapPath);
 
-    // cur -> tmp, prev -> cur, tmp -> prev (undo what was done on failure)
     FSUSER_DeleteFile(sdmc, tmp);
     if (R_SUCCEEDED(FSUSER_RenameFile(sdmc, cur, sdmc, tmp)))
     {
@@ -435,8 +402,6 @@ static bool     SwapWithPrevious(const char *path)
     return ok;
 }
 
-// Read the title, author and version of a .3gx (path: full path of the file),
-// and whether it's made for the title tid
 static void     ReadPluginFileInfo(const char *path, u64 tid, PluginFileInfo *info)
 {
     IFile   file;
@@ -457,7 +422,6 @@ static void     ReadPluginFileInfo(const char *path, u64 tid, PluginFileInfo *in
 
         if (R_SUCCEEDED(Read_3gx_IsTargetCompatible(&file, &g_infoHeader, (u32)tid, &compatible)))
             info->compatible = compatible;
-        // A plugin for every game (no targets) may still say which game it's made for (e.g. Yota Plugin)
         if (info->compatible && R_SUCCEEDED(Read_3gx_IsMadeFor(&file, &g_infoHeader, (u32)tid, &compatible)))
             info->compatible = compatible;
 
@@ -474,7 +438,6 @@ static void     ReadPluginFileInfo(const char *path, u64 tid, PluginFileInfo *in
     IFile_Close(&file);
 }
 
-// Copy str into out, cut with "..." so it fits in maxChars characters
 static void     FitString(char *out, u32 outSize, const char *str, u32 maxChars)
 {
     u32 len = strlen(str);
@@ -492,27 +455,19 @@ static void     FitString(char *out, u32 outSize, const char *str, u32 maxChars)
     strcpy(out + maxChars - 3, "...");
 }
 
-// True only on the frame the key goes from released to pressed (no auto-repeat)
 static inline bool isPressed(u32 held, u32 prevHeld, u32 key)
 {
     return (held & key) && !(prevHeld & key);
 }
 
-// ---------------------------------------------------------------------------
-//  Safe start (fork extension)
-//  - SELECT held when the game starts: the 3gx menu is shown, even for one plugin
-//  - A plugin that didn't get past its first seconds of play (the console froze
-//    or crashed, then was rebooted): the same menu, the next time this game starts
-//  Section CRASH_GUARD of /luma/YotaLuma3DS_Data.bin: the plugin being watched
-// ---------------------------------------------------------------------------
-#define CRASH_GUARD_MS      (20 * 1000) // Time of play after which the plugin is fine
-#define CRASH_GUARD_GAP_MS  1000        // Bigger gap between two ticks: sleep / Rosalina busy, not counted
+#define CRASH_GUARD_MS      (20 * 1000)
+#define CRASH_GUARD_GAP_MS  1000
 
 typedef enum
 {
-    MENU_NORMAL = 0,        ///< Several plugins in the folder
-    MENU_SAFE_KEY,          ///< SELECT was held
-    MENU_STOPPED_EARLY,     ///< The plugin of the last start stopped early
+    MENU_NORMAL = 0,
+    MENU_SAFE_KEY,
+    MENU_STOPPED_EARLY,
 }   MenuReason;
 
 typedef struct
@@ -521,8 +476,8 @@ typedef struct
     char    path[256];
 }   CrashGuard;
 
-static CrashGuard   g_crashGuard;       // Used by the plugin loader thread only
-static vu32         g_guardActive;      // Set by the plugin loader thread, cleared by the menu thread
+static CrashGuard   g_crashGuard;
+static vu32         g_guardActive;
 static u32          g_guardElapsedMs;
 static u32          g_guardLastMs;
 
@@ -531,7 +486,6 @@ static inline u32   NowMs(void)
     return (u32)(svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000));
 }
 
-// The last start of tid stopped early: its plugin's path in out
 static bool     ReadCrashGuard(u64 tid, char *out, u32 outSize)
 {
     memset(&g_crashGuard, 0, sizeof(CrashGuard));
@@ -576,7 +530,6 @@ void    PluginLoader__CrashGuardTick(void)
 
     g_guardLastMs = now;
 
-    // Only the time the game is played (not in the HOME Menu)
     if (PLG__GetConfigMemoryStatus() != PLG_CFG_RUNNING || gap > CRASH_GUARD_GAP_MS)
         return;
 
@@ -591,7 +544,6 @@ void    PluginLoader__CrashGuardOnExit(void)
         ClearCrashGuard();
 }
 
-// dir (with the trailing slash) + name into out
 static bool     JoinPath(char *out, u32 outSize, const char *dir, const char *name)
 {
     if (strlen(dir) + strlen(name) >= outSize)
@@ -601,9 +553,6 @@ static bool     JoinPath(char *out, u32 outSize, const char *dir, const char *na
     return true;
 }
 
-// ---------------------------------------------------------------------------
-//  Order of the 3gx menu, changed with X (section PLUGIN_SORT: the same for every title)
-// ---------------------------------------------------------------------------
 typedef enum
 {
     SORT_FILE_NAME = 0,
@@ -615,7 +564,6 @@ typedef enum
 
 static const char  *g_sortNames[SORT_COUNT] = { "File name", "Title", "Newest version", "For this game first" };
 
-// < 0: plugin a (index in g_pluginNames) comes first. Same place: by file name
 static int      ComparePlugins(u32 a, u32 b, u32 sort)
 {
     const PluginFileInfo *infoA = &g_pluginInfos[a];
@@ -656,7 +604,6 @@ static void     SortPlugins(u8 *order, u32 count, u32 sort)
     }
 }
 
-// Place of the plugin index (in g_pluginNames) in order (0 if not there)
 static u32      FindInOrder(const u8 *order, u32 count, s32 index)
 {
     for (u32 i = 0; i < count; ++i)
@@ -667,10 +614,6 @@ static u32      FindInOrder(const u8 *order, u32 count, s32 index)
     return 0;
 }
 
-// Shows a list of the plugins of the folder g_path and lets the user pick one.
-// initialIndex: plugin (index in g_pluginNames) under the cursor at first, -1 for the first one.
-// stoppedPath: plugin that stopped early last time (MENU_STOPPED_EARLY), else NULL.
-// Returns the index in g_pluginNames of the chosen plugin, or -1 if cancelled.
 static s32  SelectPluginFile(u64 tid, u8 *order, u32 count, s32 initialIndex, MenuReason reason, const char *stoppedPath)
 {
     static char filePath[256];
@@ -684,9 +627,8 @@ static s32  SelectPluginFile(u64 tid, u8 *order, u32 count, s32 initialIndex, Me
     u32     prevHeld = 0;
     s32     selected = -1;
     bool    redraw = true;
-    s32     swapResult = 0;     // Shown under the details until the cursor moves: 1 swapped, -1 failed
+    s32     swapResult = 0;
 
-    // The order chosen last time, then the cursor on the plugin chosen last time
     if (YotaData_Read(YOTADATA_SECTION_PLUGIN_SORT, &sort, sizeof(sort)) != sizeof(sort) || sort >= SORT_COUNT)
         sort = SORT_FILE_NAME;
     SortPlugins(order, count, sort);
@@ -695,7 +637,6 @@ static s32  SelectPluginFile(u64 tid, u8 *order, u32 count, s32 initialIndex, Me
     menuEnter();
     Draw_Lock();
 
-    // Don't take the A press used to launch the game as a selection
     do
     {
         waitInputWithTimeoutEx(&held, 1);
@@ -718,17 +659,17 @@ static s32  SelectPluginFile(u64 tid, u8 *order, u32 count, s32 initialIndex, Me
 
             if (reason == MENU_STOPPED_EARLY)
             {
-                sprintf(buffer, "Last start stopped early (%016llX).", tid);
+                sprintf(buffer, T("Last start stopped early (%016llX)."), tid);
                 Draw_DrawString(10, 30, COLOR_RED, buffer);
             }
             else if (reason == MENU_SAFE_KEY)
             {
-                sprintf(buffer, "Safe mode (%016llX).", tid);
+                sprintf(buffer, T("Safe mode (%016llX)."), tid);
                 Draw_DrawString(10, 30, COLOR_WHITE, buffer);
             }
             else
             {
-                sprintf(buffer, "Several plugins found for %016llX.", tid);
+                sprintf(buffer, T("Several plugins found for %016llX."), tid);
                 Draw_DrawString(10, 30, COLOR_WHITE, buffer);
             }
 
@@ -746,11 +687,9 @@ static s32  SelectPluginFile(u64 tid, u8 *order, u32 count, s32 initialIndex, Me
                 u32     versionLen = 0;
                 u32     color = i == cursor ? COLOR_GREEN : COLOR_WHITE;
 
-                // Not made for this game: grayed out
                 if (!info->compatible)
                     color = COLOR_PLUGIN_VERSION;
 
-                // "Title  v1.2.3" (the file name if the plugin has no displayable title)
                 if (info->version)
                 {
                     sprintf(version, " v%lu.%lu.%lu", GET_VERSION_MAJOR(info->version),
@@ -764,24 +703,23 @@ static s32  SelectPluginFile(u64 tid, u8 *order, u32 count, s32 initialIndex, Me
                 if (i == cursor)
                     Draw_DrawCharacter(10, posY, COLOR_TITLE, '>');
                 Draw_DrawString(30, posY, color, line);
-                posX = 30 + strlen(line) * SPACING_X; // Draw_DrawString returns the Y position
+                posX = 30 + strlen(line) * SPACING_X;
                 if (versionLen)
                     Draw_DrawString(posX, posY, COLOR_PLUGIN_VERSION, version);
             }
 
-            // Details of the plugin under the cursor
             {
                 char    text[PLUGIN_NAME_SIZE + 8];
                 bool    isStopped = stoppedPath && JoinPath(filePath, sizeof(filePath), g_path, g_pluginNames[order[cursor]])
                                     && strcmp(filePath, stoppedPath) == 0;
 
-                snprintf(text, sizeof(text), "File: %s", g_pluginNames[order[cursor]]);
+                snprintf(text, sizeof(text), T("File: %s"), g_pluginNames[order[cursor]]);
                 FitString(line, sizeof(line), text, PLUGIN_MENU_DETAIL_CHARS);
                 Draw_DrawString(10, 190, COLOR_WHITE, line);
 
                 if (current->author[0])
                 {
-                    snprintf(text, sizeof(text), "Author: %s", current->author);
+                    snprintf(text, sizeof(text), T("Author: %s"), current->author);
                     FitString(line, sizeof(line), text, PLUGIN_MENU_DETAIL_CHARS);
                     Draw_DrawString(10, 200, COLOR_WHITE, line);
                 }
@@ -803,14 +741,12 @@ static s32  SelectPluginFile(u64 tid, u8 *order, u32 count, s32 initialIndex, Me
 
             if (count > 1)
             {
-                sprintf(buffer, "[X] Sort: %s", g_sortNames[sort]);
+                sprintf(buffer, T("[X] Sort: %s"), T(g_sortNames[sort]));
                 Draw_DrawString(10, 230, COLOR_TITLE, buffer);
             }
             redraw = false;
         }
 
-        // Poll the held keys and only react on the press edge (isPressed),
-        // so holding the D-Pad doesn't scroll past the wanted plugin
         waitInputWithTimeoutEx(&held, 1);
         u32 now = held;
         u32 before = prevHeld;
@@ -837,7 +773,6 @@ static s32  SelectPluginFile(u64 tid, u8 *order, u32 count, s32 initialIndex, Me
         }
         else if (isPressed(now, before, KEY_X) && count > 1)
         {
-            // Next order, the cursor stays on the same plugin
             u8  index = order[cursor];
 
             sort = (sort + 1) % SORT_COUNT;
@@ -874,8 +809,6 @@ static s32  SelectPluginFile(u64 tid, u8 *order, u32 count, s32 initialIndex, Me
     return selected;
 }
 
-// A swap (SwapWithPrevious) stopped by a power cut leaves <name>.3gx.swap, and <name>.3gx or
-// <name>.3gx.prev missing: put the file back where it is missing. dirPath ends with '/'
 static void     RecoverInterruptedSwaps(FS_Archive sdmc, const char *dirPath)
 {
     static char         names[4][PLUGIN_NAME_SIZE];
@@ -913,7 +846,7 @@ static void     RecoverInterruptedSwaps(FS_Archive sdmc, const char *dirPath)
         strcpy(swapPath, dirPath);
         strcat(swapPath, names[i]);
         strcpy(basePath, swapPath);
-        basePath[strlen(basePath) - 5] = 0; // drop ".swap"
+        basePath[strlen(basePath) - 5] = 0;
 
         FS_Path swap = fsMakePath(PATH_ASCII, swapPath);
 
@@ -924,7 +857,6 @@ static void     RecoverInterruptedSwaps(FS_Archive sdmc, const char *dirPath)
     }
 }
 
-// Title / author / version of the plugins of the folder g_path, for the menu
 static void     ReadPluginFileInfos(u64 tid, u32 count)
 {
     static char filePath[256];
@@ -961,7 +893,6 @@ static Result   FindPluginFile(u64 tid, MenuReason reason, const char *stoppedPa
     strcat(g_path, "/");
     RecoverInterruptedSwaps(sdmcArchive, g_path);
 
-    // Collect every .3gx file of the folder
     while (count < MAX_PLUGIN_FILES && R_SUCCEEDED(FSDIR_Read(dir, &entriesNb, 10, entries)))
     {
         if (entriesNb == 0)
@@ -994,7 +925,6 @@ static Result   FindPluginFile(u64 tid, MenuReason reason, const char *stoppedPa
                 continue;
             filename[units] = 0;
 
-            // Keep the list sorted by name (insertion sort)
             u32 pos = count;
             while (pos > 0 && CompareNoCase(g_pluginNames[order[pos - 1]], filename) > 0)
             {
@@ -1019,7 +949,6 @@ exit:
         selected = order[0];
     else
     {
-        // Put the cursor on the plugin chosen last time for this title
         static char lastName[PLUGIN_NAME_SIZE];
         s32         initialIndex = -1;
 
@@ -1054,7 +983,6 @@ exit:
     return 0;
 }
 
-// The menu for one plugin outside of the title's folder (path: full path). False if cancelled.
 static bool     SelectSinglePluginFile(u64 tid, const char *path, MenuReason reason, const char *stoppedPath)
 {
     const char *name = strrchr(path, '/');
@@ -1083,16 +1011,13 @@ static Result   OpenPluginFile(u64 tid, IFile *plugin, MenuReason reason, const 
 {
     Result res = FindPluginFile(tid, reason, stoppedPath);
 
-    // The user chose to start the game without a plugin
     if (res == RES_PLUGIN_SELECT_CANCELLED)
         return -1;
 
     if (R_FAILED(res) || OpenFile(plugin, g_path))
     {
-        // No plugin for this title: the build made for any game if it's there, else default.3gx
         const char *path = FileExists(g_anyTitlePath) ? g_anyTitlePath : g_defaultPath;
 
-        // The menu of the safe start wasn't shown yet (no folder for this title)
         if (reason != MENU_NORMAL && R_FAILED(res) && FileExists(path)
             && !SelectSinglePluginFile(tid, path, reason, stoppedPath))
             return -1;
@@ -1129,8 +1054,8 @@ static Result   CheckPluginCompatibility(IFile *plugin, _3gx_Header *header, u32
     Read_3gx_String(plugin, (u32)header->infos.titleMsg, header->infos.titleLen, title, sizeof(title));
     Read_3gx_String(plugin, (u32)header->infos.authorMsg, header->infos.authorLen, author, sizeof(author));
 
-    snprintf(errorBuf, sizeof(errorBuf), "The plugin - %s -\nis not compatible with this game.\n" \
-                      "Contact \"%s\" for more infos.", title, author);
+    snprintf(errorBuf, sizeof(errorBuf), T("The plugin - %s -\nis not compatible with this game.\n" \
+                      "Contact \"%s\" for more infos."), title, author);
 
     PluginLoaderCtx.error.message = errorBuf;
 
@@ -1149,7 +1074,7 @@ bool     TryToLoadPlugin(Handle process, bool isHomebrew)
     _3gx_Executable *exeHdr = NULL;
     PluginLoaderContext *ctx = &PluginLoaderCtx;
     PluginHeader        *pluginHeader = &ctx->header;
-    bool                guarded = false;    // Watched for its first seconds of play (safe start)
+    bool                guarded = false;
     const u32           memRegionSizes[] = 
     {
         5 * 1024 * 1024, // 5 MiB
@@ -1161,7 +1086,6 @@ bool     TryToLoadPlugin(Handle process, bool isHomebrew)
     // Get title id
     svcGetProcessInfo((s64 *)&tid, process, 0x10001);
 
-    // A plugin asked to replace its file with a newer version: do it now, before opening it
     ApplyPendingUpdate();
 
     memset(pluginHeader, 0, sizeof(PluginHeader));
@@ -1187,18 +1111,16 @@ bool     TryToLoadPlugin(Handle process, bool isHomebrew)
         MenuReason  reason = MENU_NORMAL;
         u32         keys = HID_PAD;
 
-        // Safe start (not for homebrew: most of them don't take a plugin)
         if (!isHomebrew)
         {
             if (ReadCrashGuard(tid, stoppedPath, sizeof(stoppedPath)))
                 reason = MENU_STOPPED_EARLY;
-            else if ((keys & KEY_SELECT) && !(keys & KEY_L)) // L + SELECT: maybe the Rosalina menu combo
+            else if ((keys & KEY_SELECT) && !(keys & KEY_L))
                 reason = MENU_SAFE_KEY;
         }
 
         res = OpenPluginFile(tid, &plugin, reason, reason == MENU_STOPPED_EARLY ? stoppedPath : NULL);
 
-        // Warned once: the choice made in the menu is watched again from here
         if (reason == MENU_STOPPED_EARLY)
             ClearCrashGuard();
 
@@ -1227,7 +1149,6 @@ bool     TryToLoadPlugin(Handle process, bool isHomebrew)
         ctx->error.message = errors[index < sizeof(errors) / sizeof(errors[0]) ? index : 0];
     }
 
-    // Old "3GX$0001" plugin: its header is converted, it has no loading / swap functions
     if (!res) {
         ctx->isLegacyRawPlugin = headerSize == _3GX_LEGACY_RAW_HEADER_SIZE;
         ctx->isLegacyPlugin = headerSize == _3GX_LEGACY_HEADER_SIZE || ctx->isLegacyRawPlugin;
@@ -1256,13 +1177,10 @@ bool     TryToLoadPlugin(Handle process, bool isHomebrew)
         ctx->isMemPrivate = fileHeader.infos.usePrivateMemory;
         if (ctx->pluginMemoryStrategy == PLG_STRATEGY_SWAP && fileHeader.infos.swapNotNeeded)
             ctx->pluginMemoryStrategy = PLG_STRATEGY_NONE;
-        // The default swap functions (BX LR) keep the memory as it is, as the old plugin loader did
         if (ctx->isLegacyPlugin) {
-            MemoryBlock__ResetSwapSettings(); // not the swap functions of a plugin that failed to load before
+            MemoryBlock__ResetSwapSettings();
             ctx->isSwapFunctionset = true;
         }
-        // The first format doesn't answer the events, and can't be swapped out in the HOME Menu:
-        // it maps its hooks (0x01E80000) from its heap once, which must stay where it is
         if (ctx->isLegacyRawPlugin) {
             ctx->eventsSelfManaged = true;
             if (ctx->pluginMemoryStrategy == PLG_STRATEGY_SWAP)
@@ -1347,8 +1265,6 @@ bool     TryToLoadPlugin(Handle process, bool isHomebrew)
     // Copy header to memblock
     memcpy(ctx->memblock.memblock, pluginHeader, sizeof(PluginHeader));
 
-    // The first "3GX$0001" format has the PluginHeader of before December 2018:
-    //   0x10 pluginSize, 0x14 pluginPathPA, 0x18 isDefaultPlugin, 0x1C - 0x7F reserved, 0x80 config
     if (ctx->isLegacyRawPlugin) {
         u32 *oldHeader = (u32 *)ctx->memblock.memblock;
 

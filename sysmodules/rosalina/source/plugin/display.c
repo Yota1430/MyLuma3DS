@@ -1,6 +1,7 @@
 #include <3ds.h>
 #include "menu.h"
 #include "draw.h"
+#include "lang.h"
 #include <stdio.h>
 
 static const char *__press_b_to_close = "Press [B] to close";
@@ -34,7 +35,7 @@ u32    DispErrMessage(const char *title, const char *message, const Result error
 {
     char buf[100];
 
-    sprintf(buf, "Error code: 0x%08lX", error);
+    sprintf(buf, T("Error code: 0x%08lX"), error);
     menuEnter();
 
     Draw_Lock();

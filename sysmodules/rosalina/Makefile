@@ -24,9 +24,9 @@ export HBLDR_DEFAULT_3DSX_TITLE_NAME ?= "hblauncher_loader"
 #---------------------------------------------------------------------------------
 TARGET		:=	$(notdir $(CURDIR))
 BUILD		:=	build
-SOURCES		:=	source source/gdb source/menus source/plugin source/redshift
+SOURCES		:=	source source/gdb source/menus source/plugin source/redshift bearssl/src
 DATA		:=	source/gdb/xml data
-INCLUDES	:=	include include/gdb include/menus include/redshift
+INCLUDES	:=	include include/gdb include/menus include/redshift bearssl/inc
 
 #---------------------------------------------------------------------------------
 # options for code generation
@@ -34,13 +34,9 @@ INCLUDES	:=	include include/gdb include/menus include/redshift
 ARCH	:=	-march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 DEFINES :=	-D__3DS__ -DHBLDR_DEFAULT_3DSX_TID="0x$(HBLDR_DEFAULT_3DSX_TID)ULL" -DHBLDR_DEFAULT_3DSX_TITLE_NAME="\"$(HBLDR_DEFAULT_3DSX_TITLE_NAME)\""
 
-# Fork extension: the exact build (e.g. "v13.5-yota1", "v13.5-yota1-3-gabcdef12-dirty") for PLGLDR command 0x804,
-# so plugins can tell whether a newer release of this fork exists
 FORK_REVISION	:=	$(shell git describe --tags --match 'v[0-9]*' --abbrev=8 --dirty 2>/dev/null)
 DEFINES +=	-DFORK_REVISION="\"$(FORK_REVISION)\""
 
-# Only fork_revision.c uses it: rebuild that file when "git describe" changes (new tag, commit, or -dirty),
-# otherwise the menus and 0x804 keep showing the old build
 ifneq ($(BUILD),$(notdir $(CURDIR)))
 FORK_REVISION_STAMP	:=	$(BUILD)/fork_revision.txt
 ifneq ($(FORK_REVISION),$(shell cat $(FORK_REVISION_STAMP) 2>/dev/null))
@@ -153,6 +149,7 @@ $(OUTPUT).elf	:	$(OFILES)
 
 draw.o: CFLAGS += -O3
 tinyjpeg.o: CFLAGS += -O2
+$(notdir $(patsubst %.c,%.o,$(wildcard $(TOPDIR)/bearssl/src/*.c))): CFLAGS += -w
 
 $(OFILES_SRC)	: $(HFILES_BIN)
 

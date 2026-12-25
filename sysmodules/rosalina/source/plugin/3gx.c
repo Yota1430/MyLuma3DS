@@ -10,12 +10,7 @@ u32  g_loadExeArgs[0x4];
 #define _3GX_MAGIC_OLD_V2 (0x3230303024584733) /* "3GX$0002" */
 #define _3GX_VERSION_V2_HEADER_SIZE (0x94)
 
-// ---- Fork extension: old "3GX$0001" plugins ----
-// Header written by 3gxtool from December 2018 (ElfConvert) until "3GX$0002".
-// Its PluginHeader (0x07000000) and its events are the same as now: only the file
-// header differs, and it has no loading / swap functions.
-// The first "3GX$0001" files (November 2018, one raw binary) have another header: see _3gx_HeaderRaw.
-#define _3GX_MAGIC_OLD_V1 (0x3130303024584733) /* "3GX$0001" */
+#define _3GX_MAGIC_OLD_V1 (0x3130303024584733)
 
 typedef struct CTR_PACKED
 {
@@ -46,8 +41,6 @@ _Static_assert(sizeof(_3gx_HeaderV1) == 0x5C, "Invalid _3gx_HeaderV1 size");
 
 static _3gx_HeaderV1    g_headerV1;
 
-// The first "3GX$0001" header (3gxtool of November 2018, CTRPluginFramework 0.5.1):
-// the whole plugin (objcopy -O binary, loaded at 0x07000100) is one block at code.
 typedef struct CTR_PACKED
 {
     u64     magic;
@@ -73,10 +66,6 @@ _Static_assert(sizeof(_3gx_HeaderRaw) == 0x3C, "Invalid _3gx_HeaderRaw size");
 static _3gx_HeaderRaw   g_headerRaw;
 static u32              g_headerRawBssSize;
 
-// The bootloader of CTRPluginFramework 0.5.1 clears the .bss with
-//   0x0C: ldr r0, =__c_bss_start
-//   0x10: ldr r1, =__c_bss_end
-// The .bss is usually in the binary already: only what's after its end is returned.
 static u32      Read_3gx_RawBssSize(IFile *file, const _3gx_HeaderRaw *raw)
 {
     u32     code[0x60 / 4];
@@ -88,7 +77,6 @@ static u32      Read_3gx_RawBssSize(IFile *file, const _3gx_HeaderRaw *raw)
     if (R_FAILED(IFile_Read(file, &total, code, sizeof(code))) || total != sizeof(code))
         return 0;
 
-    // ldr r1, [pc, #imm]: e59f1xxx
     if ((code[4] & 0xFFFFF000) != 0xE59F1000)
         return 0;
 
@@ -121,7 +109,6 @@ static Result   Read_3gx_HeaderRaw(IFile *file, _3gx_HeaderRaw *out)
     if (R_FAILED(res))
         return res;
 
-    // The code is written last, 8 bytes aligned, after the strings and the titles
     if (out->codeSize < 0x60 || out->code < sizeof(_3gx_HeaderRaw) || (out->code & 7) != 0
         || (u64)out->code + out->codeSize > fileSize)
         return MAKERESULT(RL_PERMANENT, RS_INVALIDARG, RM_LDR, 5);
@@ -142,8 +129,6 @@ static Result   Read_3gx_HeaderV1(IFile *file, _3gx_HeaderV1 *out)
     if (R_FAILED(res))
         return res;
 
-    // The segments follow each other in the file (they are read in one go).
-    // In the raw binary format, these words are the author's string instead.
     if (out->codeSize == 0 || out->rodataOffset != out->codeOffset + out->codeSize
         || out->dataOffset != out->rodataOffset + out->rodataSize)
         return MAKERESULT(RL_PERMANENT, RS_INVALIDARG, RM_LDR, 5);
@@ -174,7 +159,6 @@ Result  Check_3gx_Magic(IFile *file, u16* headerSizeOut)
             *headerSizeOut = _3GX_LEGACY_HEADER_SIZE;
             return 0;
         }
-        // Not the segments: the first format (one raw binary)?
         if (R_DESCRIPTION(res) == 5 && R_MODULE(res) == RM_LDR
             && R_SUCCEEDED((res = Read_3gx_HeaderRaw(file, &g_headerRaw)))) {
             *headerSizeOut = _3GX_LEGACY_RAW_HEADER_SIZE;
@@ -219,7 +203,6 @@ Result  Read_3gx_Header(IFile *file, _3gx_Header *header, u16 headerSize)
         if (R_FAILED((res = Read_3gx_HeaderV1(file, v1))))
             return res;
 
-        // Flags stay 0: 5 MiB, console, no loading / swap functions, events handled by the loader
         header->magic = _3GX_MAGIC;
         header->version = v1->version;
         header->infos.authorLen = v1->authorLen;
@@ -252,7 +235,6 @@ Result  Read_3gx_Header(IFile *file, _3gx_Header *header, u16 headerSize)
         if (R_FAILED((res = Read_3gx_HeaderRaw(file, raw))))
             return res;
 
-        // One block (code + rodata + data, most of the time the .bss too), loaded at 0x07000100
         header->magic = _3GX_MAGIC;
         header->version = raw->version;
         header->infos.authorLen = raw->authorLen;
@@ -302,7 +284,6 @@ Result  Read_3gx_String(IFile *file, u32 offset, u32 len, char *out, u32 outSize
     return res;
 }
 
-// Is titleId in the list of listCount u32 at pos? (compatible is true for an empty list)
 static Result   Read_3gx_IsTitleInList(IFile *file, u32 pos, u32 listCount, u32 titleId, bool *compatible)
 {
     u32     titles[32];
@@ -339,7 +320,7 @@ Result  Read_3gx_IsTargetCompatible(IFile *file, _3gx_Header *header, u32 titleI
     return Read_3gx_IsTitleInList(file, (u32)header->targets.titles, header->targets.count, titleId, compatible);
 }
 
-#define _3GX_MADE_FOR_MAGIC     (0x54475459) /* "YTGT" */
+#define _3GX_MADE_FOR_MAGIC     (0x54475459)
 #define _3GX_MADE_FOR_MAX       (64)
 
 Result  Read_3gx_IsMadeFor(IFile *file, _3gx_Header *header, u32 titleId, bool *compatible)
@@ -351,7 +332,6 @@ Result  Read_3gx_IsMadeFor(IFile *file, _3gx_Header *header, u32 titleId, bool *
 
     *compatible = true;
 
-    // Only "3GX$0002" (Read_3gx_Header keeps its magic): in "3GX$0003" these bytes are the header size
     if (header->magic != _3GX_MAGIC_OLD_V2 || offset < _3GX_VERSION_V2_HEADER_SIZE)
         return 0;
 
@@ -378,7 +358,6 @@ Result  Read_3gx_LoadSegments(IFile *file, _3gx_Header *header, void *dst)
     if (!res && total != size)
         res = MAKERESULT(RL_PERMANENT, RS_INVALIDARG, RM_LDR, RD_INVALID_SIZE);
 
-    // Old "3GX$0001" plugin: no loading function, the code is used as it is
     if (ctx->isLegacyPlugin) {
         Reset_3gx_LoadParams();
         return res;

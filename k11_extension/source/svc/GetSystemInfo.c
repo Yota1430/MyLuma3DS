@@ -28,6 +28,7 @@
 #include "utils.h"
 #include "ipc.h"
 #include "synchronization.h"
+#include "plugin_guard.h"
 
 Result GetSystemInfoHook(s64 *out, s32 type, s32 param)
 {
@@ -44,6 +45,8 @@ Result GetSystemInfoHook(s64 *out, s32 type, s32 param)
                 if (toCopy > 8) toCopy = 8;
                 memcpy(out, (u8*)cfwInfo.launchedPath + offset, (toCopy > 0) ? toCopy : 0);
             }
+            else if (param >= GUARD_STAT_SYSTEM_INFO && param < GUARD_STAT_SYSTEM_INFO + GUARD_STAT_COUNT)
+                *out = PluginGuard_GetStat(param - GUARD_STAT_SYSTEM_INFO);
             else switch(param)
             {
                 // Please do not use these, except 0, 1, and 0x200

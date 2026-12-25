@@ -34,6 +34,7 @@
 #include "memory.h"
 #include "sleep.h"
 #include "sock_util.h"
+#include "screen_stream.h"
 
 bool inputRedirectionEnabled = false;
 Handle inputRedirectionThreadStartedEvent;
@@ -130,7 +131,10 @@ void inputRedirectionThreadMain(void)
                 svcSleepThread(1000000000ULL);
         }
 
-        int pollres = socPoll(&pfd, 1, 10);
+        bool isStreaming = ScreenStream_IsRunning();
+        int pollres = socPoll(&pfd, 1, isStreaming ? 0 : 10);
+        if (pollres == 0 && isStreaming)
+            svcSleepThread(4 * 1000 * 1000LL);
         if(pollres > 0 && (pfd.revents & POLLIN))
         {
             int n = socRecvfrom(sock, buf, 20, 0, NULL, 0);

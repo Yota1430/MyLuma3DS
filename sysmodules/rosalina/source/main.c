@@ -39,6 +39,8 @@
 #include "menus/sysconfig.h"
 #include "input_redirection.h"
 #include "minisoc.h"
+#include "screen_stream.h"
+#include "update_check.h"
 #include "draw.h"
 #include "bootdiag.h"
 #include "shell.h"
@@ -145,6 +147,7 @@ static void handleSleepNotification(u32 notificationId)
     {
         case PTMNOTIFID_SLEEP_REQUESTED:
             menuShouldExit = true;
+            UpdateCheck_Cancel(1000 * 1000 * 1000LL);
             PTMSYSM_ReplyToSleepQuery(miniSocEnabled); // deny sleep request if we have network stuff running
             break;
         case PTMNOTIFID_GOING_TO_SLEEP:
@@ -178,6 +181,7 @@ static void handleShellNotification(u32 notificationId)
     } else {
         // Shell closed
         menuShouldExit = true;
+        UpdateCheck_Cancel(0);
     }
 
 }
@@ -191,6 +195,8 @@ static void handlePreTermNotification(u32 notificationId)
 
     // Disable input redirection
     InputRedirection_Disable(100 * 1000 * 1000LL);
+    ScreenStream_Stop(200 * 1000 * 1000LL);
+    UpdateCheck_Cancel(200 * 1000 * 1000LL);
 
     // Ask the debugger to terminate in approx 2 * 100ms
     debuggerDisable(100 * 1000 * 1000LL);
@@ -258,6 +264,7 @@ int main(void)
 {
     Sleep__Init();
     PluginLoader__Init();
+    PluginGuard__Init();
 
     if(R_FAILED(svcCreateEvent(&preTerminationEvent, RESET_STICKY)))
         svcBreak(USERBREAK_ASSERT);
@@ -271,6 +278,7 @@ int main(void)
     MyThread *menuThread = menuCreateThread();
     MyThread *taskRunnerThread = taskRunnerCreateThread();
     MyThread *errDispThread = errDispCreateThread();
+    PluginGuard__CreateThread();
     bootdiagCreateThread();
 
     if (R_FAILED(ServiceManager_Run(services, notifications, NULL)))

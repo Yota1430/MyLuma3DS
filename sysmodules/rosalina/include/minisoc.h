@@ -37,7 +37,10 @@ int socAccept(int sockfd, struct sockaddr *addr, socklen_t *addrlen);
 int socConnect(int sockfd, const struct sockaddr *addr, socklen_t addrlen);
 int socPoll(struct pollfd *fds, nfds_t nfds, int timeout);
 int socSetsockopt(int sockfd, int level, int optname, const void *optval, socklen_t optlen);
+int socSetNonBlocking(int sockfd);
+int socGetHostByName(const char *name, u8 *buffer, u32 size, u32 *address);
 int socClose(int sockfd);
+int socShutdown(int sockfd, int how);
 long socGethostid(void);
 
 ssize_t socRecvfrom(int sockfd, void *buf, size_t len, int flags, struct sockaddr *src_addr, socklen_t *addrlen);

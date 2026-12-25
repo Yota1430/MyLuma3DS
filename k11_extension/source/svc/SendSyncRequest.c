@@ -27,10 +27,11 @@
 
 #include "svc/SendSyncRequest.h"
 #include "ipc.h"
+#include "plugin_guard.h"
 
 static inline bool isNdmuWorkaround(const SessionInfo *info, u32 pid)
 {
-    return info != NULL && strcmp(info->name, "ndm:u") == 0 && hasStartedRosalinaNetworkFuncsOnce && pid >= nbSection0Modules;
+    return info != NULL && strcmp(info->name, "ndm:u") == 0 && hasStartedRosalinaNetworkFuncs && pid >= nbSection0Modules;
 }
 
 static inline bool isInterceptedCommand(u32 header)
@@ -65,11 +66,14 @@ Result SendSyncRequestHook(Handle handle)
 {
     u32 *cmdbuf = (u32 *)((u8 *)currentCoreContext->objectContext.currentThread->threadLocalStorage + 0x80);
 
+    KProcess *currentProcess = currentCoreContext->objectContext.currentProcess;
+
+    bool isGuarded = pluginGuardPid != 0 && PluginGuard_IsCommand(cmdbuf[0]) && idOfProcess(currentProcess) == pluginGuardPid;
+
     // Fast path, return early if the command does not need to be intercepted.
-    if (!isInterceptedCommand(cmdbuf[0]))
+    if (!isGuarded && !isInterceptedCommand(cmdbuf[0]))
         return SendSyncRequest(handle);
 
-    KProcess *currentProcess = currentCoreContext->objectContext.currentProcess;
     KProcessHandleTable *handleTable = handleTableOfProcess(currentProcess);
     u32 pid = idOfProcess(currentProcess);
     KClientSession *clientSession = (KClientSession *)KProcessHandleTable__ToKAutoObject(handleTable, handle);
@@ -80,7 +84,14 @@ Result SendSyncRequestHook(Handle handle)
      // not the exact same test but it should work
     bool isValidClientSession = clientSession != NULL && strcmp(classNameOfAutoObject(&clientSession->syncObject.autoObject), "KClientSession") == 0;
 
-    if(isValidClientSession)
+    if(isValidClientSession && isGuarded)
+    {
+        pluginGuardStats[GUARD_STAT_COMMANDS]++;
+        SessionInfo *info = SessionInfo_Lookup(clientSession->parentSession);
+        if(info != NULL && strncmp(info->name, "fs:", 3) == 0)
+            skip = PluginGuard_Handle(&res, handle, cmdbuf);
+    }
+    else if(isValidClientSession)
     {
         switch (cmdbuf[0])
         {
@@ -172,7 +183,7 @@ Result SendSyncRequestHook(Handle handle)
 
             case 0x80040:
             {
-                if(!hasStartedRosalinaNetworkFuncsOnce)
+                if(!hasStartedRosalinaNetworkFuncs)
                     break;
                 SessionInfo *info = SessionInfo_Lookup(clientSession->parentSession);
                 skip = isNdmuWorkaround(info, pid); // SuspendScheduler
@@ -183,7 +194,7 @@ Result SendSyncRequestHook(Handle handle)
 
             case 0x90000:
             {
-                if(!hasStartedRosalinaNetworkFuncsOnce)
+                if(!hasStartedRosalinaNetworkFuncs)
                     break;
                 SessionInfo *info = SessionInfo_Lookup(clientSession->parentSession);
                 if(isNdmuWorkaround(info, pid)) // ResumeScheduler

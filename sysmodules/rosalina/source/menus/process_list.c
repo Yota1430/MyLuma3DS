@@ -35,6 +35,7 @@
 #include "fmt.h"
 #include "ifile.h"
 #include "gdb/server.h"
+#include "menus/close_game.h"
 #include "minisoc.h"
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -724,6 +725,8 @@ void RosalinaMenu_ProcessList(void)
             Draw_DrawCharacter(10, 30 + i * SPACING_Y, COLOR_TITLE, page * PROCESSES_PER_MENU_PAGE + i == selected ? '>' : ' ');
         }
 
+        Draw_DrawString(10, 220, COLOR_TITLE, "X: Close the game");
+
         Draw_FlushFramebuffer();
         Draw_Unlock();
 
@@ -746,6 +749,14 @@ void RosalinaMenu_ProcessList(void)
             break;
         else if(pressed & KEY_A)
             ProcessListMenu_HandleSelected(&infos[selected]);
+        else if(pressed & KEY_X)
+        {
+            if(CloseGame_Show())
+                return;
+            Draw_Lock();
+            Draw_ClearFramebuffer();
+            Draw_Unlock();
+        }
         else if(pressed & KEY_DOWN)
             selected++;
         else if(pressed & KEY_UP)

@@ -38,8 +38,12 @@
 #include "minisoc.h"
 #include "plugin.h"
 #include "menus/screen_filters.h"
+#include "menus/screen_stream_menu.h"
 #include "shell.h"
 #include "fork_revision.h"
+#include "update_check.h"
+#include "menus/close_game.h"
+#include "lang.h"
 
 //#define ROSALINA_MENU_SELF_SCREENSHOT 1 // uncomment this to enable the feature
 
@@ -364,6 +368,7 @@ void menuThreadMain(void)
     }
 
     handleShellOpened();
+    Lang_Load();
 
     hidInit(); // assume this doesn't fail
     isHidInitialized = true;
@@ -376,18 +381,23 @@ void menuThreadMain(void)
         if (menuShouldExit)
             continue;
 
+        CloseGame_Tick();
         Cheat_ApplyCheats();
         PluginWatchdog__Tick();
         PluginLoader__CrashGuardTick();
+        UpdateCheck_Tick();
 
         u32 kHeld = scanHeldKeys();
 
-        if(((kHeld & menuCombo) == menuCombo) && !g_blockMenuOpen)
+        if(((kHeld & menuCombo) == menuCombo) && !g_blockMenuOpen && !PluginGuard__IsAsking())
         {
             menuEnter();
             if(isN3DS) N3DSMenu_UpdateStatus();
             PluginLoader__UpdateMenu();
+            PluginGuard__UpdateMenu();
             RosalinaMenu_UpdateScreenshotLayoutEntry();
+            ScreenStreamMenu_Update();
+            UpdateCheck_UpdateMenu();
             menuShow(&rosalinaMenu);
             menuLeave();
         }
@@ -470,8 +480,11 @@ static void menuDraw(Menu *menu, u32 selected)
         sprintf(versionString, "v%lu.%lu.%lu", GET_VERSION_MAJOR(version), GET_VERSION_MINOR(version), GET_VERSION_REVISION(version));
 
     Draw_DrawString(10, 10, COLOR_TITLE, menu->title);
+    if(menu == &rosalinaMenu && UpdateCheck_GetNewTag() != NULL)
+        Draw_DrawFormattedString(10, 20, COLOR_GREEN, "New version: %.24s (Misc. options)", UpdateCheck_GetNewTag());
     u32 numItems = menuCountItems(menu);
     u32 dispY = 0;
+    u32 infoY;
 
     for(u32 i = 0; i < numItems; i++)
     {
@@ -482,6 +495,8 @@ static void menuDraw(Menu *menu, u32 selected)
         Draw_DrawCharacter(10, 30 + dispY, COLOR_TITLE, i == selected ? '>' : ' ');
         dispY += SPACING_Y;
     }
+
+    infoY = SCREEN_BOT_HEIGHT - (dispY > 17 * SPACING_Y ? 12 : 20);
 
     char topRightStr[CALENDAR_TIME_STR_SIZE] = { 0 };
     if(miniSocEnabled)
@@ -523,18 +538,17 @@ static void menuDraw(Menu *menu, u32 selected)
             voltageInt, voltageFrac,
             percentageInt, percentageFrac
         );
-        Draw_DrawString(SCREEN_BOT_WIDTH - 10 - SPACING_X * n, SCREEN_BOT_HEIGHT - 20, COLOR_WHITE, buf);
+        Draw_DrawString(SCREEN_BOT_WIDTH - 10 - SPACING_X * n, infoY, COLOR_WHITE, buf);
     }
     else
-        Draw_DrawFormattedString(SCREEN_BOT_WIDTH - 10 - SPACING_X * 19, SCREEN_BOT_HEIGHT - 20, COLOR_WHITE, "%19s", "");
+        Draw_DrawFormattedString(SCREEN_BOT_WIDTH - 10 - SPACING_X * 19, infoY, COLOR_WHITE, "%19s", "");
 
-    // Fork extension: show the build of this fork (e.g. "v13.5-yota3"), cut to leave room for the battery info
     if(forkRevision[0] != 0)
-        Draw_DrawFormattedString(10, SCREEN_BOT_HEIGHT - 20, COLOR_TITLE, "Luma3DS %.20s", forkRevision);
+        Draw_DrawFormattedString(10, infoY, COLOR_TITLE, "Luma3DS %.20s", forkRevision);
     else if(isRelease)
-        Draw_DrawFormattedString(10, SCREEN_BOT_HEIGHT - 20, COLOR_TITLE, "Luma3DS %s", versionString);
+        Draw_DrawFormattedString(10, infoY, COLOR_TITLE, "Luma3DS %s", versionString);
     else
-        Draw_DrawFormattedString(10, SCREEN_BOT_HEIGHT - 20, COLOR_TITLE, "Luma3DS %s-%08lx", versionString, commitHash);
+        Draw_DrawFormattedString(10, infoY, COLOR_TITLE, "Luma3DS %s-%08lx", versionString, commitHash);
 
     Draw_FlushFramebuffer();
 }

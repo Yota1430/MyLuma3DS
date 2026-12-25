@@ -34,10 +34,14 @@
 #include "fmt.h"
 #include "utils.h" // for makeArmBranch
 #include "minisoc.h"
+#include "menus/screen_stream_menu.h"
+#include "menus/luma_update_menu.h"
 #include "ifile.h"
 #include "pmdbgext.h"
 #include "plugin.h"
 #include "process_patches.h"
+#include "lang.h"
+#include "update_check.h"
 
 typedef struct DspFirmSegmentHeader {
     u32 offset;
@@ -70,10 +74,13 @@ Menu miscellaneousMenu = {
         { "Switch the hb. title to the current app.", METHOD, .method = &MiscellaneousMenu_SwitchBoot3dsxTargetTitle },
         { "Change the menu combo", METHOD, .method = &MiscellaneousMenu_ChangeMenuCombo },
         { "Start InputRedirection", METHOD, .method = &MiscellaneousMenu_InputRedirection },
+        { "Screen streaming to PC...", MENU, .menu = &screenStreamMenu },
         { "Update time and date via NTP", METHOD, .method = &MiscellaneousMenu_UpdateTimeDateNtp },
         { "Nullify user time offset", METHOD, .method = &MiscellaneousMenu_NullifyUserTimeOffset },
         { "Dump DSP firmware", METHOD, .method = &MiscellaneousMenu_DumpDspFirm },
         { "Show temperature in Fahrenheit", METHOD, .method = &MiscellaneousMenu_ToggleTemperatureUnit },
+        { "Update MyLuma3DS", METHOD, .method = &LumaUpdateMenu_Run },
+        { "Check for updates daily: [On]", METHOD, .method = &UpdateCheck_MenuCallback },
         {},
     }
 };
@@ -83,9 +90,9 @@ int lastNtpTzOffset = 0;
 void MiscellaneousMenu_UpdateTemperatureUnitEntry(void)
 {
     if (lumaMcuConfig.flags & MCUCFG_FLAG_TEMPERATURE_IN_FAHRENHEIT)
-        miscellaneousMenu.items[6].title = "Show temperature in Celsius   ";
+        miscellaneousMenu.items[7].title = "Show temperature in Celsius   ";
     else
-        miscellaneousMenu.items[6].title = "Show temperature in Fahrenheit";
+        miscellaneousMenu.items[7].title = "Show temperature in Fahrenheit";
 }
 
 void MiscellaneousMenu_ToggleTemperatureUnit(void)
@@ -159,7 +166,7 @@ void MiscellaneousMenu_SwitchBoot3dsxTargetTitle(void)
         if(R_SUCCEEDED(res))
             Draw_DrawString(10, 30, COLOR_WHITE, "Operation succeeded.");
         else
-            Draw_DrawFormattedString(10, 30, COLOR_WHITE, "Operation failed (%s).", failureReason);
+            Draw_DrawFormattedString(10, 30, COLOR_WHITE, "Operation failed (%s).", T(failureReason));
 
         Draw_FlushFramebuffer();
         Draw_Unlock();

@@ -28,6 +28,7 @@
 #include "svc/KernelSetState.h"
 #include "synchronization.h"
 #include "ipc.h"
+#include "plugin_guard.h"
 #include "debug.h"
 
 #define MAX_DEBUG 3
@@ -121,8 +122,7 @@ Result KernelSetStateHook(u32 type, u32 varg1, u32 varg2, u32 varg3)
             while(__strex((s32 *)&rosalinaState, (s32)(rosalinaState ^ varg1)));
             __dmb();
 
-            if(rosalinaState & 0x10)
-                hasStartedRosalinaNetworkFuncsOnce = true;
+            hasStartedRosalinaNetworkFuncs = (rosalinaState & 0x10) != 0;
 
             // 1: all applet/app/dsp/csnd... threads 2: gsp 4: hid/ir
             for (u32 v = 4; v != 0; v >>= 1)
@@ -214,6 +214,20 @@ Result KernelSetStateHook(u32 type, u32 varg1, u32 varg2, u32 varg3)
         {
             // Rosalina: LED master brightness override changed
             cfwInfo.ledMasterBrightnessOverride = (u8)varg1;
+            break;
+        }
+        case 0x10009:
+        {
+            if (idOfProcess(currentCoreContext->objectContext.currentProcess) >= nbSection0Modules)
+                res = 0xD9001BEA;
+            else if (varg1 == 0)
+                res = PluginGuard_SetSession((Handle)varg2);
+            else if (varg1 == 1)
+                PluginGuard_SetProcess(varg2);
+            else if (varg1 == 2)
+                pluginGuardLevel = varg2;
+            else
+                pluginGuardStats[GUARD_STAT_INIT_RESULT] = varg2;
             break;
         }
         case 0x10080:
