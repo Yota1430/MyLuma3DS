@@ -15,6 +15,8 @@ typedef enum
     YOTADATA_SECTION_STREAM_QUALITY = 6,
     YOTADATA_SECTION_LANGUAGE = 7,
     YOTADATA_SECTION_UPDATE_CHECK = 8,
+    YOTADATA_SECTION_STREAM_BUTTONS = 9,
+    YOTADATA_SECTION_STREAM_CODE = 10,
 }   YotaDataSection;
 
 u32     YotaData_Read(u32 type, void *out, u32 maxSize);

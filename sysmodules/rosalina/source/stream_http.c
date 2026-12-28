@@ -7,6 +7,8 @@
 #include "memory.h"
 #include "minisoc.h"
 #include "screen_stream.h"
+#include "stream_page_html.h"
+#include "stream_pad.h"
 
 #define MAX_CLIENTS         8
 #define REQUEST_LINE_SIZE   64
@@ -16,12 +18,21 @@
 #define CHECK_INTERVAL      (1 * SYSCLOCK_ARM11)
 #define STATUS_SIZE         256
 
+#define FRAME_CLOSE         0x88
+#define FRAME_PONG          0x8A
+#define CLOSE_FRAME_SIZE    4
+#define CLOSE_NORMAL        1000
+#define CLOSE_GOING_AWAY    1001
+#define CLOSE_BAD_FRAME     1002
+#define CLOSE_REPLACED      4000
+
 typedef enum
 {
     CLIENT_FREE = 0,
     CLIENT_REQUEST,
     CLIENT_REPLY,
     CLIENT_STREAM,
+    CLIENT_PAD,
     CLIENT_CLOSING,
 }   ClientState;
 
@@ -33,67 +44,18 @@ typedef struct
     const u8   *data;
     u32         size;
     u64         lastProgress;
-    const char *body;
+    const u8   *body;
     u32         bodySize;
     u32         requestSize;
     u32         lineSize;
     bool        hasRequest;
     bool        hasHost;
     bool        isHostAddress;
+    bool        isWebSocket;
+    char        key[STREAM_PAD_KEY_SIZE + 1];
     char        request[REQUEST_LINE_SIZE];
     char        line[REQUEST_LINE_SIZE];
 }   Client;
-
-static const char g_page[] =
-    "<!doctype html><html lang=ja><meta charset=utf-8>"
-    "<meta name=viewport content='width=device-width,initial-scale=1,minimum-scale=1'><title>3DS</title>"
-    "<style>"
-    "html,body{margin:0;height:100%;background:#000;overflow:hidden}"
-    "#w{position:fixed;left:0;top:0;right:0;bottom:0;overflow:hidden}"
-    "#a{position:absolute;left:50%;top:50%}"
-    ".s{position:absolute;height:240px;overflow:hidden}"
-    ".s img{position:absolute;left:50%;top:50%;width:240px;transform:translate(-50%,-50%) rotate(-90deg)}"
-    "#t{left:0;top:0;width:400px}#t img{height:400px}"
-    "#b{width:320px}#b img{height:320px}"
-    "#i{position:fixed;left:8px;top:8px;padding:4px 8px;background:#000c;color:#fff;font:14px monospace}"
-    "[hidden]{display:none}"
-    "</style>"
-    "<div id=w><div id=a><div class=s id=t><img alt=''></div><div class=s id=b><img alt=''></div></div></div>"
-    "<div id=i>Connecting to the 3DS...</div>"
-    "<script>"
-    "const $=n=>document.getElementById(n),V=['both','top','bottom'],P={t:'/top',b:'/bottom'};"
-    "let v=Math.max(0,V.indexOf(location.hash.slice(1))),id='',lost=0,shown=0,last;"
-    "function info(){$('i').hidden=shown!=1}"
-    "onerror=e=>{shown=1;info();$('i').textContent=e};"
-    "for(const n in P)$(n).firstChild.onload=()=>{if(!shown){shown=2;info()}};"
-    "function on(n){return !v||V[v]==(n=='t'?'top':'bottom')}"
-    "function load(){for(const n in P){const m=$(n).firstChild;"
-    "if(on(n))m.src=P[n]+'?'+Date.now();else m.removeAttribute('src')}}"
-    "function fit(){const w=v==2?320:400,h=v?240:480;"
-    "$('t').hidden=!on('t');$('b').hidden=!on('b');"
-    "$('b').style.left=v?0:'40px';$('b').style.top=v?0:'240px';"
-    "$('a').style.width=w+'px';$('a').style.height=h+'px';"
-    "$('a').style.transform='translate(-50%,-50%) scale('+Math.min($('w').clientWidth/w,$('w').clientHeight/h)+')'}"
-    "function show(n){v=n;history.replaceState(0,'','#'+V[v]);fit();load()}"
-    "async function check(){try{"
-    "const c=new AbortController,k=setTimeout(()=>c.abort(),4000),"
-    "s=(await(await fetch('/status',{signal:c.signal})).text()).split(' '),now=performance.now();"
-    "clearTimeout(k);"
-    "if(lost||id&&id!=s[0]){last=0;load()}"
-    "id=s[0];lost=0;"
-    "if(last){const d=(now-last[0])/1000,f=i=>((s[i]-last[1][i])/d);"
-    "$('i').textContent='top '+f(1).toFixed(1)+' fps / bottom '+f(2).toFixed(1)+' fps / '+(f(3)/1024).toFixed(0)"
-    "+' KB/s / encode '+(s[4]/1000).toFixed(1)+' ms'+(s[5]=='1'?' (direct)':'')}"
-    "last=[now,s]}catch(e){lost=1;$('i').textContent='...'}"
-    "setTimeout(check,2000)}"
-    "addEventListener('resize',fit);"
-    "addEventListener('hashchange',()=>show(Math.max(0,V.indexOf(location.hash.slice(1)))));"
-    "addEventListener('click',()=>show((v+1)%3));"
-    "addEventListener('keydown',e=>{if(e.key=='i'){shown=shown==1?2:1;info()}"
-    "if(e.key=='f')document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()});"
-    "fit();function start(){load();check()}"
-    "if(document.readyState=='complete')start();else addEventListener('load',()=>setTimeout(start,50));"
-    "</script></html>";
 
 static const char g_streamHeader[] =
     "HTTP/1.1 200 OK\r\n"
@@ -103,6 +65,13 @@ static const char g_streamHeader[] =
     "\r\n"
     "--frame\r\n";
 
+static const char g_done[] =
+    "HTTP/1.1 200 OK\r\n"
+    "Content-Type: text/plain\r\n"
+    "Cache-Control: no-store\r\n"
+    "Connection: close\r\n"
+    "\r\n"
+    "OK";
 static const char g_notFound[] =
     "HTTP/1.1 404 Not Found\r\n"
     "Content-Type: text/plain\r\n"
@@ -148,6 +117,8 @@ static void     CloseClient(Client *client)
 {
     bool isStream = client->state == CLIENT_STREAM;
 
+    if (client->state == CLIENT_PAD)
+        StreamPad_Close();
     socClose(client->fd);
     client->state = CLIENT_FREE;
     client->size = 0;
@@ -188,9 +159,84 @@ static void     ReplyPage(Client *client)
 
     Reply(client, header, (u32)sprintf(header,
         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %lu\r\n"
-        "Cache-Control: no-store\r\nConnection: close\r\n\r\n", (u32)(sizeof(g_page) - 1)));
-    client->body = g_page;
-    client->bodySize = sizeof(g_page) - 1;
+        "Cache-Control: no-store\r\nConnection: close\r\n\r\n", (u32)stream_page_html_size));
+    client->body = stream_page_html;
+    client->bodySize = stream_page_html_size;
+}
+
+static void     QueueFrame(Client *client, u32 opcode, const u8 *payload, u32 size)
+{
+    u8 *buffer = (u8 *)g_status[client - g_clients];
+    u32 reserved = opcode == FRAME_CLOSE ? 0 : CLOSE_FRAME_SIZE;
+
+    if (client->size + 2 + size + reserved > STATUS_SIZE)
+        return;
+    if (client->size != 0)
+        memmove(buffer, client->data, client->size);
+    else
+        client->lastProgress = svcGetSystemTick();
+    client->data = buffer;
+    buffer += client->size;
+    buffer[0] = (u8)opcode;
+    buffer[1] = (u8)size;
+    memcpy(buffer + 2, payload, size);
+    client->size += 2 + size;
+}
+
+static void     ClosePad(Client *client, u32 code)
+{
+    const u8 payload[] = { (u8)(code >> 8), (u8)code };
+
+    StreamPad_Close();
+    QueueFrame(client, FRAME_CLOSE, payload, sizeof(payload));
+    client->state = CLIENT_REPLY;
+}
+
+static const char  *SkipCode(const char *path, const char *prefix)
+{
+    if (!StreamPad_IsEnabled() || !StartsWith(path, prefix) || !StartsWith(path + strlen(prefix), StreamPad_GetCode()))
+        return NULL;
+    return path + strlen(prefix) + STREAM_PAD_CODE_SIZE;
+}
+
+static bool     IsPadAllowed(const Client *client, const char *path)
+{
+    const char *end = SkipCode(path, "/pad?");
+
+    return end != NULL && *end == ' ' && client->isWebSocket && client->key[0] != 0;
+}
+
+static bool     ChangeQuality(const char *path)
+{
+    const char *value = SkipCode(path, "/quality?");
+
+    if (value == NULL || value[0] < '0' || value[0] >= '0' + STREAM_QUALITY_COUNT || value[1] != ' ')
+        return false;
+    if (ScreenStream_GetQuality() != (u32)(value[0] - '0'))
+    {
+        ScreenStream_SetQuality(value[0] - '0');
+        for (u32 screen = 0; screen < STREAM_SCREEN_COUNT; ++screen)
+            ScreenStream_RequestScreen(screen);
+    }
+    return true;
+}
+
+static void     OpenPad(Client *client)
+{
+    char   *header = g_status[client - g_clients];
+    char    accept[STREAM_PAD_ACCEPT_SIZE + 1];
+
+    for (u32 i = 0; i < MAX_CLIENTS; ++i)
+        if (g_clients[i].state == CLIENT_PAD)
+            ClosePad(&g_clients[i], CLOSE_REPLACED);
+
+    StreamPad_MakeAccept(accept, client->key);
+    Reply(client, header, (u32)sprintf(header,
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        "Sec-WebSocket-Accept: %s\r\n\r\n", accept));
+    client->state = CLIENT_PAD;
+    client->lastProgress = svcGetSystemTick();
+    StreamPad_Open();
 }
 
 static void     HandleRequest(Client *client)
@@ -211,8 +257,9 @@ static void     HandleRequest(Client *client)
         ScreenStream_GetStats(&encodeTime, &isDirect);
         Reply(client, status, (u32)sprintf(status,
             "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
-            "%lu %lu %lu %lu %lu %lu",
-            g_startId, g_sentFrames[STREAM_SCREEN_TOP], g_sentFrames[STREAM_SCREEN_BOTTOM], g_sentBytes, encodeTime, isDirect));
+            "%lu %lu %lu %lu %lu %lu %lu %d",
+            g_startId, g_sentFrames[STREAM_SCREEN_TOP], g_sentFrames[STREAM_SCREEN_BOTTOM], g_sentBytes, encodeTime, isDirect,
+            ScreenStream_GetQuality(), StreamPad_IsEnabled()));
     }
     else if (IsPath(path, "/top") || IsPath(path, "/bottom"))
     {
@@ -226,8 +273,37 @@ static void     HandleRequest(Client *client)
         ScreenStream_RequestScreen(client->screen);
         UpdateScreenMask();
     }
+    else if (IsPath(path, "/quality"))
+    {
+        if (ChangeQuality(path))
+            Reply(client, g_done, sizeof(g_done) - 1);
+        else
+            Reply(client, g_forbidden, sizeof(g_forbidden) - 1);
+    }
+    else if (IsPath(path, "/pad"))
+    {
+        if (IsPadAllowed(client, path))
+            OpenPad(client);
+        else if (SkipCode(path, "/pad?") != NULL)
+            Reply(client, g_done, sizeof(g_done) - 1);
+        else
+            Reply(client, g_forbidden, sizeof(g_forbidden) - 1);
+    }
     else
         Reply(client, g_notFound, sizeof(g_notFound) - 1);
+}
+
+static const char  *GetValue(char *line)
+{
+    char   *value = strchr(line, ':') + 1;
+    u32     length;
+
+    while (*value == ' ' || *value == '\t')
+        ++value;
+    length = strlen(value);
+    while (length != 0 && (value[length - 1] == ' ' || value[length - 1] == '\t'))
+        value[--length] = 0;
+    return value;
 }
 
 static void     ReadLine(Client *client)
@@ -242,9 +318,38 @@ static void     ReadLine(Client *client)
         client->isHostAddress = IsHostAddress(client->line + 5) && (!client->hasHost || client->isHostAddress);
         client->hasHost = true;
     }
+    else if (strncasecmp(client->line, "Upgrade:", 8) == 0)
+        client->isWebSocket = strcasecmp(GetValue(client->line), "websocket") == 0;
+    else if (strncasecmp(client->line, "Sec-WebSocket-Key:", 18) == 0)
+    {
+        const char *key = GetValue(client->line);
+
+        memset(client->key, 0, sizeof(client->key));
+        if (strlen(key) == STREAM_PAD_KEY_SIZE)
+            memcpy(client->key, key, STREAM_PAD_KEY_SIZE);
+    }
 }
 
-static void     ReceiveRequest(Client *client)
+static void     ReceivePad(Client *client, const char *data, u32 size)
+{
+    for (u32 i = 0; i < size && client->state == CLIENT_PAD; ++i)
+    {
+        StreamPadEvent  event = StreamPad_Receive((u8)data[i]);
+        u32             payloadSize;
+        const u8       *payload = StreamPad_GetPayload(&payloadSize);
+
+        if (event == STREAM_PAD_PING)
+            QueueFrame(client, FRAME_PONG, payload, payloadSize);
+        else if (event == STREAM_PAD_CLOSE)
+            ClosePad(client, payloadSize < 2 ? CLOSE_NORMAL : (u32)(payload[0] << 8 | payload[1]));
+        else if (event == STREAM_PAD_ERROR)
+            ClosePad(client, CLOSE_BAD_FRAME);
+    }
+    if (client->state == CLIENT_PAD)
+        StreamPad_Update();
+}
+
+static void     ReceiveData(Client *client)
 {
     char    data[256];
     ssize_t size = socRecv(client->fd, data, sizeof(data), 0);
@@ -254,6 +359,8 @@ static void     ReceiveRequest(Client *client)
         CloseClient(client);
         return;
     }
+    if (client->state == CLIENT_PAD)
+        ReceivePad(client, data, (u32)size);
     if (client->state != CLIENT_REQUEST)
         return;
 
@@ -271,6 +378,8 @@ static void     ReceiveRequest(Client *client)
         if (client->lineSize == 0)
         {
             HandleRequest(client);
+            if (client->state == CLIENT_PAD)
+                ReceivePad(client, data + i + 1, (u32)(size - i - 1));
             return;
         }
         client->line[client->lineSize] = 0;
@@ -307,7 +416,7 @@ static void     SendData(Client *client)
         if (socShutdown(client->fd, SHUT_WR) != 0)
             CloseClient(client);
     }
-    else
+    else if (client->state == CLIENT_STREAM)
         ++g_sentFrames[client->screen];
 }
 
@@ -393,7 +502,7 @@ static bool     PollSockets(int listener, bool *isListenerBroken)
             continue;
         }
         if (fds[i].revents & POLLIN)
-            ReceiveRequest(clients[i]);
+            ReceiveData(clients[i]);
         if ((fds[i].revents & POLLOUT) && clients[i]->state != CLIENT_FREE && clients[i]->size != 0)
             SendData(clients[i]);
     }
@@ -417,6 +526,13 @@ static void     CloseStuckClients(void)
             && now - client->lastProgress > CLIENT_TIMEOUT)
             CloseClient(client);
     }
+}
+
+static void     UpdatePad(void)
+{
+    for (u32 i = 0; i < MAX_CLIENTS; ++i)
+        if (g_clients[i].state == CLIENT_PAD && (!StreamPad_IsEnabled() || !StreamPad_Update()))
+            ClosePad(&g_clients[i], CLOSE_GOING_AWAY);
 }
 
 static bool     HasClients(void)
@@ -468,6 +584,7 @@ static void     Serve(int listener, u32 address)
 
         isActive = PollSockets(listener, &isBroken);
         CloseStuckClients();
+        UpdatePad();
         if (frame != NULL)
         {
             if (!IsFrameInUse())

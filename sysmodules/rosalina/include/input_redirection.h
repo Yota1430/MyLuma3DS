@@ -29,6 +29,17 @@
 #include <3ds/types.h>
 #include "MyThread.h"
 
+#define INPUT_RELEASED_PAD      0x00000FFF
+#define INPUT_RELEASED_TOUCH    0x02000000
+#define INPUT_RELEASED_CIRCLE   0x007FF7FF
+#define INPUT_RELEASED_IR       0x80800081
+
+typedef enum
+{
+    INPUT_USER_UDP = 1,
+    INPUT_USER_BROWSER = 2,
+}   InputUser;
+
 extern bool inputRedirectionEnabled;
 extern Handle inputRedirectionThreadStartedEvent;
 
@@ -37,5 +48,8 @@ extern int inputRedirectionStartResult;
 MyThread *inputRedirectionCreateThread(void);
 void inputRedirectionThreadMain(void);
 Result InputRedirection_Disable(s64 timeout);
-Result InputRedirection_DoOrUndoPatches(void);
+Result InputRedirection_AddUser(InputUser user);
+Result InputRedirection_RemoveUser(InputUser user);
+
+void InputRedirection_WriteInput(const void *data, u32 size, u32 *specialButtons);
 

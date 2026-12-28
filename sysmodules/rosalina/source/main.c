@@ -40,6 +40,7 @@
 #include "input_redirection.h"
 #include "minisoc.h"
 #include "screen_stream.h"
+#include "stream_pad.h"
 #include "update_check.h"
 #include "draw.h"
 #include "bootdiag.h"
@@ -195,6 +196,7 @@ static void handlePreTermNotification(u32 notificationId)
 
     // Disable input redirection
     InputRedirection_Disable(100 * 1000 * 1000LL);
+    StreamPad_Disable();
     ScreenStream_Stop(200 * 1000 * 1000LL);
     UpdateCheck_Cancel(200 * 1000 * 1000LL);
 

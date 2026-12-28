@@ -50,11 +50,50 @@ MyThread *inputRedirectionCreateThread(void)
 }
 
 //                       local hid,  local tsrd  localcprd,  localtswr,  localcpwr,  remote hid, remote ts,  remote circle
-static u32 hidData[] = { 0x00000FFF, 0x02000000, 0x007FF7FF, 0x00000000, 0x00000000, 0x00000FFF, 0x02000000, 0x007FF7FF };
+static u32 CTR_ALIGN(32) hidData[8] = { 0x00000FFF, 0x02000000, 0x007FF7FF, 0x00000000, 0x00000000, 0x00000FFF, 0x02000000, 0x007FF7FF };
 //                      remote ir
-static u32 irData[] = { 0x80800081 }; // Default: C-Stick at the center, no buttons.
+static u32 CTR_ALIGN(32) irData[8] = { 0x80800081 }; // Default: C-Stick at the center, no buttons.
 
 int inputRedirectionStartResult;
+
+static LightLock patchLock = 1;
+static u32 inputUsers = 0;
+static bool hidPatched = false;
+static bool irPatched = false;
+static u32 *hidDataAddress = NULL;
+static u32 *irDataAddress = NULL;
+
+void InputRedirection_WriteInput(const void *data, u32 size, u32 *specialButtons)
+{
+    memcpy(hidDataAddress + 5, data, 12);
+    if(size >= 20)
+    {
+        u32 oldSpecialButtons = *specialButtons, newSpecialButtons;
+
+        memcpy(irDataAddress, (const u8 *)data + 12, 4);
+        memcpy(&newSpecialButtons, (const u8 *)data + 16, 4);
+        *specialButtons = newSpecialButtons;
+
+        if(!(oldSpecialButtons & 1) && (newSpecialButtons & 1)) // HOME button pressed
+            srvPublishToSubscriber(0x204, 0);
+        else if((oldSpecialButtons & 1) && !(newSpecialButtons & 1)) // HOME button released
+            srvPublishToSubscriber(0x205, 0);
+
+        if(!(oldSpecialButtons & 2) && (newSpecialButtons & 2)) // POWER button pressed
+            srvPublishToSubscriber(0x202, 0);
+
+        if(!(oldSpecialButtons & 4) && (newSpecialButtons & 4)) // POWER button held long
+            srvPublishToSubscriber(0x203, 0);
+    }
+}
+
+static void ResetInput(void)
+{
+    static const u32 released[] = { INPUT_RELEASED_PAD, INPUT_RELEASED_TOUCH, INPUT_RELEASED_CIRCLE, INPUT_RELEASED_IR, 0 };
+    u32 specialButtons = 0;
+
+    InputRedirection_WriteInput(released, sizeof(released), &specialButtons);
+}
 
 void inputRedirectionThreadMain(void)
 {
@@ -110,13 +149,8 @@ void inputRedirectionThreadMain(void)
     inputRedirectionEnabled = true;
     svcSignalEvent(inputRedirectionThreadStartedEvent);
 
-    u32 *hidDataPhys = PA_FROM_VA_PTR(hidData);
-    hidDataPhys += 5; // skip to +20
-
-    u32 *irDataPhys = PA_FROM_VA_PTR(irData);
-
     char buf[20];
-    u32 oldSpecialButtons = 0, specialButtons = 0;
+    u32 specialButtons = 0;
     while(inputRedirectionEnabled && !preTerminationRequested)
     {
         struct pollfd pfd;
@@ -143,25 +177,7 @@ void inputRedirectionThreadMain(void)
             else if(n < 12)
                 continue;
 
-            memcpy(hidDataPhys, buf, 12);
-            if(n >= 20)
-            {
-                memcpy(irDataPhys, buf + 12, 4);
-
-                oldSpecialButtons = specialButtons;
-                memcpy(&specialButtons, buf + 16, 4);
-
-                if(!(oldSpecialButtons & 1) && (specialButtons & 1)) // HOME button pressed
-                    srvPublishToSubscriber(0x204, 0);
-                else if((oldSpecialButtons & 1) && !(specialButtons & 1)) // HOME button released
-                    srvPublishToSubscriber(0x205, 0);
-
-                if(!(oldSpecialButtons & 2) && (specialButtons & 2)) // POWER button pressed
-                    srvPublishToSubscriber(0x202, 0);
-
-                if(!(oldSpecialButtons & 4) && (specialButtons & 4)) // POWER button held long
-                    srvPublishToSubscriber(0x203, 0);
-            }
+            InputRedirection_WriteInput(buf, (u32)n, &specialButtons);
         }
         else if(pollres < -10000)
             break;
@@ -245,7 +261,7 @@ static Result InputRedirection_DoUndoIrPatches(Handle processHandle, bool doPatc
             0xE3A0B080, // mov r11, #0x80
         };
 
-        u32 irDataPhys = (u32)PA_FROM_VA_PTR(irData);
+        u32 irDataPhys = (u32)irDataAddress;
         u32 irCodePhys = (u32)PA_FROM_VA_PTR(&irCodePatchFunc);
 
         u32 *off = (u32 *)memsearch((u8 *)0x00100000, &irOrigReadingCode, totalSize, sizeof(irOrigReadingCode) - 4);
@@ -396,7 +412,7 @@ static Result InputRedirection_DoUndoHidPatches(Handle processHandle, bool doPat
     {
         if (doPatches)
         {
-            u32 hidDataPhys = (u32)PA_FROM_VA_PTR(hidData);
+            u32 hidDataPhys = (u32)hidDataAddress;
             u32 hidCodePhys = (u32)PA_FROM_VA_PTR(&hidCodePatchFunc);
             u32 hidHook[] = {
                 0xE59F3004, // ldr r3,  [pc, #4]
@@ -426,21 +442,23 @@ Result InputRedirection_Disable(s64 timeout)
     if(!inputRedirectionEnabled)
         return 0;
 
-    Result res = InputRedirection_DoOrUndoPatches();
+    Result res = InputRedirection_RemoveUser(INPUT_USER_UDP);
     if(R_FAILED(res))
         return res;
 
     inputRedirectionEnabled = false;
     res = MyThread_Join(&inputRedirectionThread, timeout);
     svcCloseHandle(inputRedirectionThreadStartedEvent);
+    ResetInput();
 
     return res;
 }
 
-Result InputRedirection_DoOrUndoPatches(void)
+static Result InputRedirection_SetPatches(bool doPatches)
 {
-    static bool hidPatched = false;
-    static bool irPatched = false;
+    bool hasIrPatches = GET_VERSION_MINOR(osGetKernelVersion()) >= 44;
+    if(hidPatched == doPatches && (!hasIrPatches || irPatched == doPatches))
+        return 0;
 
     Handle hidProcHandle = 0, irProcHandle = 0;
 
@@ -456,19 +474,19 @@ Result InputRedirection_DoOrUndoPatches(void)
     if (R_FAILED(res))
         goto cleanup;
 
-    if(R_SUCCEEDED(res))
+    if(R_SUCCEEDED(res) && hidPatched != doPatches)
     {
-        res = InputRedirection_DoUndoHidPatches(hidProcHandle, !hidPatched);
+        res = InputRedirection_DoUndoHidPatches(hidProcHandle, doPatches);
         if (R_SUCCEEDED(res))
-            hidPatched = !hidPatched;
+            hidPatched = doPatches;
     }
 
-    if(R_SUCCEEDED(res) && GET_VERSION_MINOR(osGetKernelVersion()) >= 44)
+    if(R_SUCCEEDED(res) && hasIrPatches && irPatched != doPatches)
     {
-        res = InputRedirection_DoUndoIrPatches(irProcHandle, !irPatched);
+        res = InputRedirection_DoUndoIrPatches(irProcHandle, doPatches);
         if (R_SUCCEEDED(res))
-            irPatched = !irPatched;
-        else if (!irPatched)
+            irPatched = doPatches;
+        else if (doPatches)
         {
             InputRedirection_DoUndoHidPatches(hidProcHandle, false);
             hidPatched = false;
@@ -480,5 +498,40 @@ cleanup:
 
     svcCloseHandle(hidProcHandle);
     svcCloseHandle(irProcHandle);
+    return res;
+}
+
+Result InputRedirection_AddUser(InputUser user)
+{
+    LightLock_Lock(&patchLock);
+    if(hidDataAddress == NULL)
+    {
+        hidDataAddress = PA_FROM_VA_PTR(hidData);
+        irDataAddress = PA_FROM_VA_PTR(irData);
+    }
+    if(inputUsers == 0)
+        ResetInput();
+
+    Result res = InputRedirection_SetPatches(true);
+    if(R_SUCCEEDED(res))
+        inputUsers |= user;
+    LightLock_Unlock(&patchLock);
+    return res;
+}
+
+Result InputRedirection_RemoveUser(InputUser user)
+{
+    Result res = 0;
+
+    LightLock_Lock(&patchLock);
+    if(inputUsers == (u32)user)
+    {
+        ResetInput();
+        svcSleepThread(100 * 1000 * 1000LL);
+        res = InputRedirection_SetPatches(false);
+    }
+    if(R_SUCCEEDED(res))
+        inputUsers &= ~user;
+    LightLock_Unlock(&patchLock);
     return res;
 }

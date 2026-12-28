@@ -263,7 +263,7 @@ void MiscellaneousMenu_InputRedirection(void)
             Draw_DrawString(10, 30, COLOR_WHITE, "Starting InputRedirection...");
             if(!done)
             {
-                res = InputRedirection_DoOrUndoPatches();
+                res = InputRedirection_AddUser(INPUT_USER_UDP);
                 if(R_SUCCEEDED(res))
                 {
                     res = svcCreateEvent(&inputRedirectionThreadStartedEvent, RESET_STICKY);
@@ -277,11 +277,13 @@ void MiscellaneousMenu_InputRedirection(void)
                         if(res != 0)
                         {
                             svcCloseHandle(inputRedirectionThreadStartedEvent);
-                            InputRedirection_DoOrUndoPatches();
+                            InputRedirection_RemoveUser(INPUT_USER_UDP);
                             inputRedirectionEnabled = false;
                         }
                         inputRedirectionStartResult = 0;
                     }
+                    else
+                        InputRedirection_RemoveUser(INPUT_USER_UDP);
                 }
 
                 if(res != 0)

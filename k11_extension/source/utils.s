@@ -34,6 +34,8 @@ convertVAToPA:
     orr r1, #0xff
     and r2, r0, r1
     bic r0, r1
+    mrs r12, cpsr
+    cpsid i
     cmp r3, #1
     beq _convertVAToPA_write_check
     _convertVAToPA_read_check:
@@ -43,6 +45,7 @@ convertVAToPA:
         mcr p15, 0, r0, c7, c8, 1    @ VA to PA translation with privileged write permission check
     _convertVAToPA_end_check:
     mrc p15, 0, r0, c7, c4, 0    @ read PA register
+    msr cpsr_c, r12
     tst r0, #1                   @ failure bit
     bic r0, r1
     addeq r0, r2
